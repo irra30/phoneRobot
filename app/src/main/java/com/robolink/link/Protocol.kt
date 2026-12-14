@@ -37,6 +37,7 @@ data class PhoneStatus(
     val fps: Float = 0f,
     val kbps: Int = 0,
     val fcRxBytes: Long = 0,
+    val appVersion: Int = 0,
 ) {
     fun encode(): ByteArray {
         val b = ByteBuffer.allocate(96)
@@ -44,6 +45,7 @@ data class PhoneStatus(
         b.put((if (hasFix) 1 else 0).toByte()).put(battery.toByte()).putFloat(tempC).put(thermal.toByte())
         b.put((if (fcConnected) 1 else 0).toByte()).put((if (videoOn) 1 else 0).toByte())
         b.putShort(videoW.toShort()).putShort(videoH.toShort()).putFloat(fps).putInt(kbps).putLong(fcRxBytes)
+        b.putInt(appVersion)
         return b.array().copyOf(b.position())
     }
 
@@ -54,6 +56,7 @@ data class PhoneStatus(
             fcConnected = b.get().toInt() != 0, videoOn = b.get().toInt() != 0,
             videoW = b.short.toInt() and 0xffff, videoH = b.short.toInt() and 0xffff,
             fps = b.float, kbps = b.int, fcRxBytes = b.long,
+            appVersion = if (b.remaining() >= 4) b.int else 0,
         )
     }
 }

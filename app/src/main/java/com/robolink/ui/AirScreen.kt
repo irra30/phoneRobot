@@ -39,6 +39,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.robolink.Prefs
 import com.robolink.air.AirService
+import com.robolink.appVersionLabel
 import com.robolink.localIps
 
 @Composable
@@ -125,6 +126,7 @@ fun AirScreen(onBack: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall)
             }
             Text("כתובות הטלפון הזה: " + localIps().joinToString("  "), style = MaterialTheme.typography.bodySmall)
+            Text(appVersionLabel(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

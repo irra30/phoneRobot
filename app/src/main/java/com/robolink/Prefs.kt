@@ -42,3 +42,6 @@ fun localIps(): List<String> = try {
         .filter { it.isUp && !it.isLoopback }
         .flatMap { nif -> nif.inetAddresses.toList().filterIsInstance<Inet4Address>().map { "${nif.name}: ${it.hostAddress}" } }
 } catch (_: Exception) { emptyList() }
+
+/** e.g. "גרסה 1.23 · abc1234" */
+fun appVersionLabel() = "גרסה ${BuildConfig.VERSION_NAME} · ${BuildConfig.GIT_SHA}"

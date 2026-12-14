@@ -168,6 +168,7 @@ function decodeStatus(d) {
     battery: d.getInt8(33), tempC: d.getFloat32(34), thermal: d.getInt8(38),
     fcConnected: d.getUint8(39) !== 0, videoOn: d.getUint8(40) !== 0,
     videoW: d.getUint16(41), videoH: d.getUint16(43), fps: d.getFloat32(45), kbps: d.getInt32(49),
+    appVersion: d.byteLength >= 65 ? d.getInt32(61) : 0,
   };
 }
 
@@ -685,7 +686,8 @@ function refresh() {
       `בקר טיסה: ${phone.fcConnected ? '<span class="ok">מחובר</span>' : '<span class="dim">לא מחובר</span>'}<br>` +
       `וידאו: ${phone.videoOn ? `${phone.videoW}x${phone.videoH} · נשלח ${fmt(phone.fps, 0)}fps · ${phone.kbps}kbps` : 'כבוי'}<br>` +
       `סוללה ${phone.battery}% · ${fmt(phone.tempC)}°C${phone.thermal >= 2 ? ' · <span class="bad">התחממות!</span>' : ''}<br>` +
-      `כתובת: ${info.remote}`;
+      `כתובת: ${info.remote}<br>` +
+      `גרסת אפליקציה: ${phone.appVersion ? '1.' + phone.appVersion : 'ישנה (ללא מספר)'}`;
   } else { chip('cPhone', ''); chip('cVid', ''); }
 
   $('nAlt').textContent = fcAlive ? fmt(V.alt) + ' m' : '–';
