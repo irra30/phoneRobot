@@ -1,99 +1,107 @@
-# RoboLink – טלפון אנדרואיד כמחשב נלווה לרחפן / רובוט קרקעי
+# RoboLink – an Android phone as a companion computer for a drone / ground robot
 
-אפליקציה אחת עם שני מצבים:
+One app with two modes (the app's own UI is in Hebrew):
 
-| מצב | איפה | מה עושה |
+| Mode | Where | What it does |
 |---|---|---|
-| **רובוט** | Pixel 6 שעל הכלי, מחובר ב-USB-C לבקר הטיסה | מעביר MAVLink מהבקר ואליו, משדר וידאו H.264 מהמצלמה האחורית, ושולח את מיקום ה-GPS של הטלפון, הסוללה והטמפרטורה שלו |
-| **תחנת קרקע** | טלפון/טאבלט אנדרואיד ביד | וידאו במסך מלא, אופק מלאכותי, מפה (OpenStreetMap) עם מסלול, מצב טיסה, סוללה, GPS, הודעות מהבקר ופקודות: ARM/DISARM, החלפת מצב, RTL, LAND/HOLD |
+| **Robot** (מצב רובוט) | Pixel 6 on the vehicle, connected to the flight controller over USB-C | Relays MAVLink to and from the controller, streams H.264 video from the camera, and sends the phone's GPS position, battery and temperature. Optional on-phone object detection |
+| **Ground** (מצב תחנת קרקע) | Android phone/tablet in hand | Full-screen video, artificial horizon, OpenStreetMap map with track, flight mode, battery, GPS, controller messages and commands: ARM/DISARM, mode change, RTL, LAND/HOLD |
+
+There is also a browser ground station for a computer (`ground-station/`, see below) with the joystick, camera control and object-detection overlay.
 
 ```
-[בקר ArduPilot/PX4] --USB-C OTG-- [Pixel 6: מצב רובוט] ==UDP (WiFi / 4G+VPN)==> [טלפון: מצב קרקע]
-                                      מצלמה + GPS
+[ArduPilot/PX4 controller] --USB-C OTG-- [Pixel 6: robot mode] ==UDP (WiFi / 4G+VPN)==> [ground station]
+                                            camera + GPS
 ```
 
-## בניית ה-APK ב-GitHub (בלי סביבת פיתוח)
+## Building the APK on GitHub (no local dev environment)
 
-1. צור מאגר חדש ב-GitHub (אפשר פרטי).
-2. העלה את כל תוכן התיקייה הזו, כולל התיקייה המוסתרת `.github`.
-   - בממשק האתר: ‎Add file → Upload files‎ וגרור את הקבצים. שים לב ש-`.github/workflows/build-apk.yml` עלה.
-   - או עם git: `git init && git add . && git commit -m init && git remote add origin <URL> && git push -u origin main`
-3. בלשונית **Actions** תרוץ אוטומטית הבנייה **Build APK** (כ-5 דקות).
-4. כשהיא מסתיימת בירוק: לחץ על הריצה, ובתחתית תחת **Artifacts** הורד את `RoboLink-apk` (קובץ zip שבתוכו ה-APK).
-5. העבר את ה-APK לטלפונים והתקן (צריך לאשר "התקנה ממקורות לא ידועים").
+Every push to the repository builds a new APK in GitHub Actions (**Build APK**, about 5 minutes). You can also run it by hand: Actions → Build APK → Run workflow.
 
-כל דחיפה של שינוי למאגר בונה APK חדש. אפשר גם להריץ ידנית: ‎Actions → Build APK → Run workflow‎.
+1. When the run finishes green, open it and download **RoboLink-apk** under **Artifacts** (a zip with the APK inside).
+2. Copy the APK to the phone and install it (allow installing from unknown sources).
 
-## תחנת קרקע על המחשב (Mac / Windows / Linux)
+- **Version:** each build is numbered from the Actions run number (`#8` = version `1.8`). The app shows it on its home screen, and the computer ground station shows which version the phone is running.
+- **Signing:** to install new builds over the old app, add two repository secrets (Settings → Secrets and variables → Actions): `ROBOLINK_KEYSTORE_B64` (base64 of a PKCS12 keystore with alias `robolink`) and `ROBOLINK_KEYSTORE_PASSWORD`. Without them every build is signed with a random key, and you must uninstall the app before installing a new build.
 
-בתיקייה `ground-station` יש תחנת קרקע שרצה בדפדפן. היא צריכה רק Python 3, בלי שום התקנה נוספת.
+## Ground station on a computer (Mac / Windows / Linux)
+
+The `ground-station` folder has a ground station that runs in the browser. It needs only Python 3, nothing else to install.
 
 ```
 cd ground-station
 python3 gcs.py
 ```
 
-ייפתח דף ב-Chrome בכתובת `http://localhost:8080`, ובו וידאו, מפה, אופק מלאכותי, טלמטריה, מצב הטלפון ופקודות. במסך יופיעו כתובות ה-IP של המחשב. את אחת מהן מזינים בטלפון, במצב רובוט, בשדה "כתובת IP של תחנת הקרקע" (פורט 5600).
+Chrome opens `http://localhost:8080` with video, map, artificial horizon, telemetry, phone status and commands. The page shows the computer's IP addresses: enter one of them in the phone, in robot mode, as the ground station IP (port 5600).
 
-- אפשר לבדוק גם בלי בקר טיסה: הווידאו, ה-GPS של הטלפון, הסוללה והטמפרטורה יעבדו, והבקר יופיע כ"לא מחובר".
-- הדף חייב להיפתח דרך `localhost`, כי פענוח הווידאו (WebCodecs) לא עובד מכתובת IP. מומלץ Chrome.
-- אם ב-Mac קופצת שאלה אם לאפשר ל-Python לקבל חיבורים נכנסים, צריך לאשר.
+- You can test without a flight controller: video, phone GPS, battery and temperature work, and the controller shows as "not connected".
+- The page must be opened through `localhost`, because video decoding (WebCodecs) does not work from an IP address. Chrome is recommended.
+- If macOS asks whether Python may accept incoming connections, allow it.
 
-### ג'ויסטיק (שליטה ידנית)
+### Joystick (manual control)
 
-לחצן **🎮 ג'ויסטיק** מפעיל שליטה ידנית. הפקודות נשלחות כ-MAVLink `MANUAL_CONTROL`, 20 פעמים בשנייה.
+The **🎮 Joystick** button enables manual control. Commands are sent as MAVLink `MANUAL_CONTROL`, 20 times a second.
 
-| קלט | שמאל | ימין |
+| Input | Left | Right |
 |---|---|---|
-| ג'ויסטיקים על המסך (עכבר/מגע) | גז + סבסוב | עלרוד + גלגול |
-| מקלדת | W/S גז · A/D סבסוב | חצים: עלרוד/גלגול |
-| גיימפד (Xbox/PS ב-USB או Bluetooth) | סטיק שמאלי | סטיק ימני |
+| On-screen sticks (mouse/touch) | Throttle + yaw | Pitch + roll |
+| Keyboard | W/S throttle · A/D yaw | Arrows: pitch/roll |
+| Gamepad (Xbox/PS over USB or Bluetooth) | Left stick | Right stick |
 
-- במקלדת כל מקש נותן חצי הסטה, ועם Shift הסטה מלאה.
-- **רחפן:** הגז שמאלי חוזר לאמצע (500). במצבי ALT_HOLD, LOITER ו-POSHOLD אמצע פירושו "החזק גובה". **אל תטיס ב-STABILIZE מהג'ויסטיק**, כי שם אמצע = 50% גז.
-- **רובר:** הסטיק השמאלי הוא גז קדימה/אחורה (אמצע = עצירה), והסטיק הימני הוא היגוי. השתמש במצב MANUAL או ACRO.
-- כשמכבים את הג'ויסטיק, או כשהקשר נופל, הבקר חוזר לשלט ה-RC אחרי `RC_OVERRIDE_TIME` (ברירת מחדל 3 שניות).
-- הג'ויסטיק נכבה אוטומטית אם אין heartbeat מהבקר.
+- On the keyboard each key gives half deflection; hold Shift for full.
+- **Copter:** the left throttle stick springs back to the middle (500). In ALT_HOLD, LOITER and POSHOLD the middle means "hold altitude". **Do not fly STABILIZE from the joystick**: there the middle is 50% throttle.
+- **Rover:** the left stick is throttle forward/back (middle = stop) and the right stick is steering. Use MANUAL or ACRO.
+- When the joystick is turned off, or the link drops, the controller returns to the RC transmitter after `RC_OVERRIDE_TIME` (default 3 seconds).
+- The joystick turns itself off if the controller's heartbeat stops.
 
-## חיבור חומרה
+### Camera and object detection
 
-- **Pixel 6 ← בקר:** כבל USB-C ל-USB (Micro-USB או USB-C, לפי הבקר) שתומך ב-OTG. Pixhawk/Cube/Matek/SpeedyBee עם ArduPilot מזוהים אוטומטית. אפשר גם מתאם USB-UART (FTDI/CP2102/CH340) לפורט TELEM. במקרה כזה קבע Baud זהה ל-`SERIALx_BAUD`, ואת `SERIALx_PROTOCOL` ל-2.
-- **חשמל:** ב-OTG הטלפון לא נטען, ואם הבקר מחובר רק ל-USB הטלפון גם מזין אותו. לטיסות ארוכות השתמש במפצל USB-C עם PD passthrough מ-BEC של 5V.
-- **חום:** קידוד וידאו רציף מחמם את ה-Tensor של ה-Pixel 6. תחנת הקרקע מציגה את טמפרטורת הטלפון (אדום מעל 45°C). מומלץ 720p30 ב-2.5Mbps, עם זרימת אוויר ובלי כיסוי.
-- **הרכבה:** כדי שהמצלמה תביט קדימה, הרכב את הטלפון לרוחב. אם התמונה הפוכה או מסובבת, תקן ב-⚙ ← "סיבוב וידאו" בתחנת הקרקע.
+- **Camera:** switch between the phone's back and front cameras, zoom (slider, quick buttons, or mouse wheel over the video) and torch. Video rotation is set per camera.
+- **🤖 Object detection:** runs on the phone itself (MediaPipe EfficientDet-Lite0, 80 COCO classes: person, car, dog…), about 8 times a second, and the ground station draws the boxes over the video. Off by default because it heats the phone.
 
-## רשת
+## Hardware
 
-האפליקציה ברובוט שולחת לכתובת ה-IP של תחנת הקרקע (פורט ברירת מחדל: UDP 5600), ותחנת הקרקע עונה לאותה כתובת.
+- **Pixel 6 → controller:** a USB-C to USB cable (Micro-USB or USB-C, depending on the controller) that supports OTG. Pixhawk/Cube/Matek/SpeedyBee boards with ArduPilot are detected automatically. A USB-UART adapter (FTDI/CP2102/CH340) to a TELEM port also works: set the app's Baud to match `SERIALx_BAUD`, and `SERIALx_PROTOCOL` to 2.
+- **Power:** in OTG mode the phone does not charge, and if the controller is on USB only, the phone powers it. For long flights use a USB-C hub with PD passthrough fed from a 5V BEC.
+- **Heat:** continuous video encoding heats the Pixel 6's Tensor chip. The ground station shows the phone's temperature (red above 45°C). 720p30 at 2.5 Mbps is recommended, with airflow and no case.
+- **Mounting:** mount the phone in landscape with the camera facing forward, away from the GPS/compass. If the image is upside down or sideways, fix the rotation in the ground station.
 
-- **WiFi קרוב (הכי פשוט):** הפעל נקודה חמה בטלפון של הקרקע וחבר אליה את ה-Pixel 6. את כתובת הקרקע רואים במסך הבית של האפליקציה (בדרך כלל `wlan…`).
-- **4G/5G לטווח ארוך:** שני הטלפונים לא נגישים זה לזה ישירות דרך הסלולר. התקן בשניהם [Tailscale](https://tailscale.com) (חינמי) והזן ברובוט את כתובת ה-Tailscale של הקרקע (`100.x.x.x`, מופיעה כ-`tun0`).
+## Network
 
-## הגדרות ArduPilot מומלצות
+The robot app sends to the ground station's IP address (default UDP port 5600), and the ground station replies to the same address.
 
-- `SERIAL0_PROTOCOL = 2` (USB, MAVLink2, ברירת מחדל)
-- `SYSID_MYGCS = 255` (ברירת מחדל; תחנת הקרקע שולחת heartbeat כ-255)
-- **Failsafe של אובדן קשר:** `FS_GCS_ENABLE = 1` (קופטר: RTL) או `FS_GCS_ENABLE = 1` + `FS_ACTION` ברובר. **חובה להגדיר לפני טיסה דרך 4G.**
-- הבקר צריך GPS משלו כדי שיהיו מיקום ו-RTL. ה-GPS של הטלפון מוצג רק במפה (נקודה כחולה) ולא נכנס לניווט.
+- **Nearby WiFi (simplest):** put both devices on the same WiFi, or turn on a hotspot on the ground phone and connect the Pixel 6 to it.
+- **4G/5G for long range:** the two devices cannot reach each other directly over cellular. Install [Tailscale](https://tailscale.com) (free) on both and enter the ground station's Tailscale address (`100.x.x.x`) on the robot.
 
-## מבנה הקוד
+## Recommended ArduPilot settings
+
+- `SERIAL0_PROTOCOL = 2` (USB, MAVLink2, default)
+- `SYSID_MYGCS = 255` (default; the ground station sends its heartbeat and joystick as 255)
+- **Link-loss failsafe:** `FS_GCS_ENABLE = 1` (copter: RTL), or `FS_GCS_ENABLE = 1` + `FS_ACTION` on a rover. **Required before flying over 4G.**
+- The controller needs its own GPS for position and RTL. The phone's GPS is only shown on the map (blue dot) and is not used for navigation.
+
+## Code layout
 
 ```
 app/src/main/java/com/robolink/
-  mavlink/   Mavlink.kt (מפענח/מקודד MAVLink v1/v2), VehicleState.kt (מצב הכלי + מצבי טיסה)
-  link/      Protocol.kt (פרוטוקול UDP), UdpLink.kt
-  air/       AirService.kt (שירות רקע), FcSerial.kt (USB), VideoStreamer.kt (Camera2 + H.264), PhoneLocation.kt
-  ground/    GroundViewModel.kt (טלמטריה + פקודות), VideoReceiver.kt (הרכבה + פענוח)
-  ui/        מסכי Compose, אופק מלאכותי, מפה
+  mavlink/   Mavlink.kt (MAVLink v1/v2 parser/encoder), VehicleState.kt (vehicle state + flight modes)
+  link/      Protocol.kt (UDP protocol), UdpLink.kt
+  air/       AirService.kt (foreground service), FcSerial.kt (USB), VideoStreamer.kt (Camera2 + H.264), Detector.kt (AI), PhoneLocation.kt
+  ground/    GroundViewModel.kt (telemetry + commands), VideoReceiver.kt (reassembly + decoding)
+  ui/        Compose screens, artificial horizon, map
+ground-station/
+  gcs.py     UDP <-> WebSocket bridge
+  index.html the browser ground station
 ```
 
-## ⚠️ בטיחות
+## ⚠️ Safety
 
-זו גרסה ראשונה שלא נבדקה בטיסה. בדוק קודם על השולחן בלי מדחפים, וודא שכל ה-failsafe-ים בבקר מוגדרים. השאר תמיד שלט RC כגיבוי.
+This has not been flight-tested. Test on the bench without propellers first, and make sure all failsafes are set on the controller. Always keep an RC transmitter as a backup.
 
-## רעיונות להמשך
+## Ideas
 
-- ג'ויסטיק וירטואלי לשליטה ידנית (RC override / MANUAL_CONTROL)
-- שליחת נקודת יעד בלחיצה על המפה (GUIDED)
-- העברת MAVLink במקביל ל-QGroundControl במחשב
-- שינוי איכות הווידאו מתחנת הקרקע בזמן אמת
+- Fly to a point by clicking on the map (GUIDED)
+- Forward MAVLink to QGroundControl on a computer at the same time
+- Change video quality from the ground station in flight
+- Joystick, camera control and AI overlay in the Android ground mode

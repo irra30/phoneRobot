@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-RoboLink turns an Android phone (target: Google Pixel 6) into a companion computer for an ArduPilot/PX4 vehicle (currently a copter). The phone mounted on the vehicle streams video, phone GPS/status and the flight controller's MAVLink to a ground station. The user writes in Hebrew; UI strings and README are Hebrew.
+RoboLink turns an Android phone (target: Google Pixel 6) into a companion computer for an ArduPilot/PX4 vehicle (currently a copter). The phone mounted on the vehicle streams video, phone GPS/status and the flight controller's MAVLink to a ground station. The user writes in Hebrew. Only the Android app's UI strings are Hebrew; everything else (the computer ground station, README, code comments) is English — keep it that way.
 
 ## Build and run
 
