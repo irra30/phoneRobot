@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="he" dir="rtl">
+<html lang="en">
 <head>
 <meta charset="utf-8">
-<title>RoboLink – תחנת קרקע</title>
+<title>RoboLink – Ground Station</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -18,9 +18,9 @@
   #main { display: grid; grid-template-columns: 1fr 380px; min-height: 0; direction: ltr; }
   #videoWrap { position: relative; background: #000; min-height: 0; }
   #video { width: 100%; height: 100%; display: block; }
-  #waiting { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; direction: rtl; color: var(--dim); pointer-events: none; }
+  #waiting { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; color: var(--dim); pointer-events: none; }
   #waiting b { color: var(--text); font-size: 22px; }
-  #side { direction: rtl; display: flex; flex-direction: column; gap: 10px; padding: 10px; background: var(--panel); border-inline-start: 1px solid var(--line); overflow-y: auto; }
+  #side { display: flex; flex-direction: column; gap: 10px; padding: 10px; background: var(--panel); border-inline-start: 1px solid var(--line); overflow-y: auto; }
   #map { height: 280px; border-radius: 8px; background: #1d2127; flex-shrink: 0; }
   .row { display: flex; gap: 10px; align-items: center; }
   #adi { flex-shrink: 0; }
@@ -44,10 +44,10 @@
   #videoWrap.manual .stick { display: block; }
   .knob { position: absolute; width: 34%; height: 34%; left: 33%; top: 33%; border-radius: 50%; background: rgba(79,195,247,.85);
           box-shadow: 0 0 12px rgba(0,0,0,.6); pointer-events: none; }
-  .stick .lbl { position: absolute; top: -24px; width: 100%; text-align: center; font-size: 12px; color: #fff; text-shadow: 0 0 4px #000; direction: rtl; }
+  .stick .lbl { position: absolute; top: -24px; width: 100%; text-align: center; font-size: 12px; color: #fff; text-shadow: 0 0 4px #000; }
   #manualBtn { grid-column: 1 / span 2; background: #37474f; }
   #manualBtn.on { background: #00897b; }
-  #manualInfo { direction: ltr; text-align: right; }
+  #manualInfo { }
   .camBtns, .zoomQuick { display: flex; gap: 6px; flex-wrap: wrap; }
   .camBtns button, .zoomQuick button, #torch { background: #2a2f37; padding: 7px 10px; font-size: 13px; }
   .camBtns button.sel, .zoomQuick button.sel { background: #0277bd; }
@@ -79,7 +79,7 @@
   </div>
   <div id="side">
     <div id="map"></div>
-    <label class="row small"><input type="checkbox" id="follow" checked> עקוב אחרי הכלי</label>
+    <label class="row small"><input type="checkbox" id="follow" checked> Follow vehicle</label>
     <div class="row">
       <canvas id="adi" width="150" height="150"></canvas>
       <div id="nums">
@@ -93,33 +93,33 @@
     </div>
     <div class="btns">
       <button id="arm">ARM</button>
-      <select id="mode"><option>מצב טיסה</option></select>
-      <button id="rtl">RTL – חזור הביתה</button>
+      <select id="mode"><option>Flight mode</option></select>
+      <button id="rtl">RTL – Return home</button>
       <button id="hold">LAND / HOLD</button>
-      <button id="manualBtn">🎮 ג'ויסטיק: כבוי</button>
+      <button id="manualBtn">🎮 Joystick: off</button>
     </div>
     <div id="manualInfo" class="small"></div>
     <div id="msgs"></div>
     <fieldset id="camBox">
-      <legend>מצלמה</legend>
-      <div class="camBtns" id="camBtns"><span class="small">ממתין לטלפון…</span></div>
-      <div class="row" style="margin-top:8px"><span class="small">זום</span>
+      <legend>Camera</legend>
+      <div class="camBtns" id="camBtns"><span class="small">Waiting for phone…</span></div>
+      <div class="row" style="margin-top:8px"><span class="small">Zoom</span>
         <input type="range" id="zoom" min="1" max="1" step="0.05" value="1"><span id="zoomVal">1.0x</span></div>
       <div class="zoomQuick" id="zoomQuick"></div>
       <div class="row" style="margin-top:8px">
-        <button id="torch">🔦 פנס</button>
-        <label class="row small">סיבוב
+        <button id="torch">🔦 Torch</button>
+        <label class="row small">Rotation
           <select id="rot" style="background:#2a2f37;padding:4px">
             <option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option>
           </select>
         </label>
       </div>
-      <div class="small">גלגלת העכבר על הווידאו = זום</div>
-      <button id="aiBtn">🤖 זיהוי עצמים: כבוי</button>
+      <div class="small">Mouse wheel over the video = zoom</div>
+      <button id="aiBtn">🤖 Object detection: off</button>
       <div id="aiInfo" class="small"></div>
     </fieldset>
     <fieldset>
-      <legend>טלפון הרובוט</legend>
+      <legend>Robot phone</legend>
       <div id="phoneInfo" class="small">—</div>
     </fieldset>
   </div>
@@ -208,7 +208,7 @@ function decodeCam(d, body) {
   return { id, zoom, torch, list, ai };
 }
 function camLabel(c, list) {
-  const name = { 0: 'קדמית', 1: 'אחורית', 2: 'חיצונית' }[c.facing] || 'מצלמה';
+  const name = { 0: 'Front', 1: 'Back', 2: 'External' }[c.facing] || 'Camera';
   const same = list.filter(x => x.facing === c.facing);
   return same.length > 1 ? `${name} ${c.focal.toFixed(1)}mm` : name;
 }
@@ -239,8 +239,8 @@ function refreshCamera() {
   if (!cam || performance.now() - camAt > 5000) {
     const phoneOn = phone && performance.now() - phoneAt < 3000;
     $('camBtns').innerHTML = phoneOn
-      ? '<span class="warn">האפליקציה בטלפון ישנה ולא תומכת בשליטה במצלמה – התקן את ה-APK העדכני</span>'
-      : '<span class="small">ממתין לטלפון…</span>';
+      ? '<span class="warn">The phone app is outdated and has no camera control – install the latest APK</span>'
+      : '<span class="small">Waiting for phone…</span>';
     $('torch').style.display = 'none';
     camKey = '';
     return;
@@ -324,19 +324,19 @@ const video = {
   },
   fail(msg) { this.error = msg; try { this.decoder && this.decoder.close(); } catch (_) {} this.decoder = null; this.needKey = true; this.askKey(); },
   decode(data, key) {
-    if (!('VideoDecoder' in window)) { this.error = 'הדפדפן לא תומך בפענוח וידאו (WebCodecs). פתח ב-Chrome דרך http://localhost'; return; }
+    if (!('VideoDecoder' in window)) { this.error = 'This browser cannot decode video (WebCodecs). Open in Chrome via http://localhost'; return; }
     if (!this.decoder || this.decoder.state === 'closed') {
       if (!key) { this.askKey(); return; }
       const codec = avcCodec(data);
       if (!codec) return;
       this.decoder = new VideoDecoder({
         output: f => { this.frames++; drawVideo(f); f.close(); },
-        error: e => this.fail('שגיאת פענוח: ' + e.message),
+        error: e => this.fail('Decode error: ' + e.message),
       });
       this.decoder.configure({ codec, optimizeForLatency: true });
       this.error = '';
     }
-    if (this.decoder.decodeQueueSize > 8) { this.fail('הפענוח מפגר – מאתחל'); return; }
+    if (this.decoder.decodeQueueSize > 8) { this.fail('Decoder falling behind – resetting'); return; }
     try {
       this.decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: Math.round(performance.now() * 1000), data }));
     } catch (e) { this.fail(e.message); }
@@ -345,13 +345,7 @@ const video = {
 
 // ---------------- AI detections ----------------
 let dets = null, detsAt = 0;
-const LABELS_HE = { person: 'אדם', bicycle: 'אופניים', car: 'רכב', motorcycle: 'אופנוע', airplane: 'מטוס', bus: 'אוטובוס',
-  train: 'רכבת', truck: 'משאית', boat: 'סירה', 'traffic light': 'רמזור', 'stop sign': 'תמרור עצור', bench: 'ספסל',
-  bird: 'ציפור', cat: 'חתול', dog: 'כלב', horse: 'סוס', sheep: 'כבשה', cow: 'פרה', backpack: 'תיק', umbrella: 'מטריה',
-  handbag: 'תיק יד', suitcase: 'מזוודה', 'sports ball': 'כדור', bottle: 'בקבוק', cup: 'כוס', chair: 'כיסא', couch: 'ספה',
-  'potted plant': 'עציץ', bed: 'מיטה', 'dining table': 'שולחן', tv: 'טלוויזיה', laptop: 'מחשב נייד', 'cell phone': 'טלפון',
-  keyboard: 'מקלדת', mouse: 'עכבר', book: 'ספר', clock: 'שעון', 'fire hydrant': 'ברז כיבוי', kite: 'עפיפון' };
-const labelHe = l => LABELS_HE[l] || l;
+const labelHe = l => l;
 const COLORS = { person: '#ff5252', car: '#40c4ff', truck: '#40c4ff', bus: '#40c4ff', motorcycle: '#40c4ff', bicycle: '#69f0ae',
   dog: '#ffd740', cat: '#ffd740', bird: '#ffd740' };
 function decodeDets(d, body) {
@@ -396,15 +390,15 @@ function refreshAi() {
   if (!cam || !cam.ai || performance.now() - camAt > 5000) { btn.disabled = true; info.textContent = ''; return; }
   btn.disabled = false;
   btn.classList.toggle('on', cam.ai.on);
-  btn.textContent = cam.ai.on ? '🤖 זיהוי עצמים: פעיל' : '🤖 זיהוי עצמים: כבוי';
-  if (!cam.ai.on) { info.textContent = 'זיהוי של 80 סוגי עצמים על הטלפון עצמו (אדם, רכב, כלב…)'; return; }
-  if (cam.ai.state === 2) { info.innerHTML = '<span class="bad">טעינת המודל בטלפון נכשלה</span>'; return; }
-  if (cam.ai.state === 0) { info.textContent = 'טוען מודל…'; return; }
+  btn.textContent = cam.ai.on ? '🤖 Object detection: on' : '🤖 Object detection: off';
+  if (!cam.ai.on) { info.textContent = 'Detects 80 kinds of objects on the phone itself (person, car, dog…)'; return; }
+  if (cam.ai.state === 2) { info.innerHTML = '<span class="bad">The phone failed to load the model</span>'; return; }
+  if (cam.ai.state === 0) { info.textContent = 'Loading model…'; return; }
   const fresh = dets && performance.now() - detsAt < 1500 ? dets.list : [];
   const counts = {};
   for (const b of fresh) counts[b.label] = (counts[b.label] || 0) + 1;
   const summary = Object.entries(counts).map(([l, n]) => `${labelHe(l)}${n > 1 ? ' ×' + n : ''}`).join(' · ');
-  info.innerHTML = `${summary || 'לא זוהו עצמים'}<br><span class="dim">${cam.ai.ms}ms לפריים</span>`;
+  info.innerHTML = `${summary || 'Nothing detected'}<br><span class="dim">${cam.ai.ms} ms per frame</span>`;
 }
 
 function drawVideo(f) {
@@ -498,10 +492,10 @@ function onMav(m) {
   if (m.id === 0) {
     const type = d.getUint8(4), ap = d.getUint8(5);
     if (ap === 8 || type === 6) return;
-    if (V.sys < 0) { V.sys = m.sys; V.comp = m.comp; addMsg(`בקר טיסה זוהה (sysid ${m.sys})`, 6); requestStreams(); }
+    if (V.sys < 0) { V.sys = m.sys; V.comp = m.comp; addMsg(`Flight controller found (sysid ${m.sys})`, 6); requestStreams(); }
     if (m.sys !== V.sys || m.comp !== V.comp) return;
     const armed = (d.getUint8(6) & 0x80) !== 0;
-    if (V.hb && armed !== V.armed) addMsg(armed ? 'חומש (ARMED)' : 'נוטרל (DISARMED)', 4);
+    if (V.hb && armed !== V.armed) addMsg(armed ? 'ARMED' : 'DISARMED', 4);
     Object.assign(V, { hb: now, type, ap, armed, custom: d.getUint32(0, true) });
     return;
   }
@@ -511,9 +505,9 @@ function onMav(m) {
     addMsg(s, d.getUint8(0)); return;
   }
   if (m.id === 77) {
-    const res = ['התקבל', 'נדחה זמנית', 'נדחה', 'לא נתמך', 'נכשל', 'בתהליך'][d.getUint8(2)] || d.getUint8(2);
+    const res = ['accepted', 'temporarily rejected', 'denied', 'unsupported', 'failed', 'in progress'][d.getUint8(2)] || d.getUint8(2);
     const cmd = d.getUint16(0, true);
-    addMsg(`${cmd === 400 ? 'חימוש/ניטרול' : cmd === 176 ? 'החלפת מצב' : 'פקודה ' + cmd}: ${res}`, d.getUint8(2) === 0 ? 6 : 3);
+    addMsg(`${cmd === 400 ? 'Arm/disarm' : cmd === 176 ? 'Mode change' : 'Command ' + cmd}: ${res}`, d.getUint8(2) === 0 ? 6 : 3);
     return;
   }
   if (m.comp !== V.comp) return;
@@ -559,7 +553,7 @@ function modeName() {
   return MODES[vclass()][V.custom] || 'MODE ' + V.custom;
 }
 function command(cmd, ...p) {
-  if (V.sys < 0) { addMsg('אין חיבור לבקר טיסה', 4); return; }
+  if (V.sys < 0) { addMsg('No flight controller connected', 4); return; }
   sendMav(commandLong(cmd, p));
 }
 const setMode = m => command(176, 1, m.p2, m.p3);
@@ -567,10 +561,10 @@ const findMode = (...names) => modeList().find(m => names.includes(m.name));
 
 $('arm').onclick = () => {
   const arm = !V.armed;
-  if (confirm(arm ? 'לחמש מנועים? ודא שהאזור פנוי.' : 'לנטרל מנועים? (ניטרול באוויר יפיל רחפן)')) command(400, arm ? 1 : 0);
+  if (confirm(arm ? 'Arm motors? Make sure the area is clear.' : 'Disarm motors? (Disarming in the air will drop a copter)')) command(400, arm ? 1 : 0);
 };
 $('mode').onchange = e => { const m = modeList().find(x => x.name === e.target.value); if (m) setMode(m); };
-$('rtl').onclick = () => { const m = findMode('RTL', 'RETURN', 'SMART_RTL'); m ? setMode(m) : addMsg('אין מצב RTL', 4); };
+$('rtl').onclick = () => { const m = findMode('RTL', 'RETURN', 'SMART_RTL'); m ? setMode(m) : addMsg('No RTL mode', 4); };
 $('hold').onclick = () => { const m = findMode('HOLD', 'LAND', 'LOITER'); m && setMode(m); };
 
 // ---------------- joystick (MANUAL_CONTROL) ----------------
@@ -612,14 +606,14 @@ function readInputs() {
   const pad = [...(navigator.getGamepads ? navigator.getGamepads() : [])].find(g => g && g.axes.length >= 4);
   if (pad) {
     out.L.x = dz(pad.axes[0]); out.L.y = -dz(pad.axes[1]); out.R.x = dz(pad.axes[2]); out.R.y = -dz(pad.axes[3]);
-    if (out.L.x || out.L.y || out.R.x || out.R.y) src.add('גיימפד');
+    if (out.L.x || out.L.y || out.R.x || out.R.y) src.add('gamepad');
   }
   const k = (keys.has('ShiftLeft') || keys.has('ShiftRight')) ? 1 : 0.5;
   const kv = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } };
   for (const code of keys) { const m = KEYMAP[code]; if (m) kv[m[0]][m[1]] += m[2] * k; }
   for (const side of ['L', 'R']) {
-    if (kv[side].x || kv[side].y) { out[side] = kv[side]; src.add('מקלדת'); }
-    if (sticks[side].touch) { out[side] = { x: sticks[side].x, y: sticks[side].y }; src.add('עכבר/מגע'); }
+    if (kv[side].x || kv[side].y) { out[side] = kv[side]; src.add('keyboard'); }
+    if (sticks[side].touch) { out[side] = { x: sticks[side].x, y: sticks[side].y }; src.add('mouse/touch'); }
   }
   manualSrc = [...src].join(' + ');
   return out;
@@ -660,21 +654,21 @@ function setManual(on) {
   keys.clear();
   $('videoWrap').classList.toggle('manual', on);
   $('manualBtn').classList.toggle('on', on);
-  $('manualBtn').textContent = on ? '🎮 ג\'ויסטיק: פעיל – לחץ לכיבוי' : '🎮 ג\'ויסטיק: כבוי';
+  $('manualBtn').textContent = on ? '🎮 Joystick: on – click to turn off' : '🎮 Joystick: off';
 }
 $('manualBtn').onclick = () => {
   if (manualOn) { setManual(false); return; }
-  if (V.hb && !confirm('להפעיל שליטה ידנית מהמחשב?\nהפקודות יחליפו את השלט כל עוד הג\'ויסטיק פעיל. בכיבוי, הבקר חוזר לשלט אחרי כ-3 שניות.')) return;
+  if (V.hb && !confirm('Enable manual control from this computer?\nCommands override the RC transmitter while the joystick is on. When turned off, the controller returns to the RC after about 3 seconds.')) return;
   setManual(true);
 };
 
 function manualInfoText() {
-  if (!manualOn) return 'מקלדת: W/S גז · A/D סבסוב · חצים גובה/גלגול · Shift = מלא. גיימפד מזוהה אוטומטית.';
+  if (!manualOn) return 'Keyboard: W/S throttle · A/D yaw · arrows pitch/roll · Shift = full. Gamepads are detected automatically.';
   const pad = [...(navigator.getGamepads ? navigator.getGamepads() : [])].find(g => g);
-  const head = `מקור: ${manualSrc || '—'}${pad ? ' · גיימפד מחובר' : ''}`;
-  if (!lastManual) return head + ' · <span class="warn">אין בקר – לא נשלח</span>';
+  const head = `Input: ${manualSrc || '—'}${pad ? ' · gamepad connected' : ''}`;
+  if (!lastManual) return head + ' · <span class="warn">no flight controller – not sending</span>';
   const m = lastManual;
-  return head + `<br>x ${m.x} · y ${m.y} · z ${m.z} · r ${m.r} · ${manualSent} נשלחו`;
+  return head + `<br>x ${m.x} · y ${m.y} · z ${m.z} · r ${m.r} · ${manualSent} sent`;
 }
 
 // ---------------- artificial horizon ----------------
@@ -709,7 +703,7 @@ if (window.L) {
   vMarker = L.marker([0, 0], { icon: L.divIcon({ className: '', iconSize: [34, 34], iconAnchor: [17, 17],
     html: '<svg class="vehicle-icon" id="vIcon" viewBox="-20 -20 40 40"><path d="M0,-17 L12,13 L0,6 L-12,13Z" fill="#ff3d00" stroke="#fff" stroke-width="2"/></svg>' }) });
 } else {
-  $('map').innerHTML = '<div class="small" style="padding:10px">המפה לא נטענה (אין אינטרנט)</div>';
+  $('map').innerHTML = '<div class="small" style="padding:10px">Map not loaded (no internet)</div>';
 }
 function updateMap() {
   if (!map) return;
@@ -755,12 +749,12 @@ function refresh() {
     chip('cPhone', `PHONE ${phone.battery}% ${fmt(phone.tempC, 0)}°C`, phone.tempC > 45 || phone.thermal >= 3 ? 'bad' : '');
     chip('cVid', `VID ${video.fps}fps`, video.fps > 5 ? '' : 'warn');
     $('phoneInfo').innerHTML =
-      `GPS: ${phone.hasFix ? `${fmt(phone.lat, 6)}, ${fmt(phone.lon, 6)} ±${fmt(phone.accuracy, 0)}m · ${fmt(phone.speed * 3.6)} קמ"ש` : 'מחפש לוויינים…'}<br>` +
-      `בקר טיסה: ${phone.fcConnected ? '<span class="ok">מחובר</span>' : '<span class="dim">לא מחובר</span>'}<br>` +
-      `וידאו: ${phone.videoOn ? `${phone.videoW}x${phone.videoH} · נשלח ${fmt(phone.fps, 0)}fps · ${phone.kbps}kbps` : 'כבוי'}<br>` +
-      `סוללה ${phone.battery}% · ${fmt(phone.tempC)}°C${phone.thermal >= 2 ? ' · <span class="bad">התחממות!</span>' : ''}<br>` +
-      `כתובת: ${info.remote}<br>` +
-      `גרסת אפליקציה: ${phone.appVersion ? '1.' + phone.appVersion : 'ישנה (ללא מספר)'}`;
+      `GPS: ${phone.hasFix ? `${fmt(phone.lat, 6)}, ${fmt(phone.lon, 6)} ±${fmt(phone.accuracy, 0)}m · ${fmt(phone.speed * 3.6)} km/h` : 'searching for satellites…'}<br>` +
+      `Flight controller: ${phone.fcConnected ? '<span class="ok">connected</span>' : '<span class="dim">not connected</span>'}<br>` +
+      `Video: ${phone.videoOn ? `${phone.videoW}x${phone.videoH} · sending ${fmt(phone.fps, 0)}fps · ${phone.kbps}kbps` : 'off'}<br>` +
+      `Battery ${phone.battery}% · ${fmt(phone.tempC)}°C${phone.thermal >= 2 ? ' · <span class="bad">overheating!</span>' : ''}<br>` +
+      `Address: ${info.remote}<br>` +
+      `App version: ${phone.appVersion ? '1.' + phone.appVersion : 'old (no number)'}`;
   } else { chip('cPhone', ''); chip('cVid', ''); }
 
   $('nAlt').textContent = fcAlive ? fmt(V.alt) + ' m' : '–';
@@ -773,12 +767,12 @@ function refresh() {
   const arm = $('arm');
   arm.textContent = V.armed ? 'DISARM' : 'ARM'; arm.classList.toggle('armed', V.armed);
   for (const id of ['arm', 'mode', 'rtl', 'hold']) $(id).disabled = !fcAlive;
-  $('hold').textContent = vclass() === 'rover' ? 'HOLD – עצור' : 'LAND – נחת';
+  $('hold').textContent = vclass() === 'rover' ? 'HOLD – Stop' : 'LAND';
   const rover = V.ap !== 12 && vclass() === 'rover';
-  $('lblL').textContent = rover ? 'גז (קדימה/אחורה)' : 'גז / סבסוב';
-  $('lblR').textContent = rover ? 'היגוי' : 'עלרוד / גלגול';
+  $('lblL').textContent = rover ? 'Throttle (fwd/back)' : 'Throttle / Yaw';
+  $('lblR').textContent = rover ? 'Steering' : 'Pitch / Roll';
   $('manualInfo').innerHTML = manualInfoText();
-  if (manualOn && V.hb && !fcAlive) { setManual(false); addMsg('הג\'ויסטיק כובה – אין קשר לבקר', 4); }
+  if (manualOn && V.hb && !fcAlive) { setManual(false); addMsg('Joystick turned off – lost flight controller', 4); }
   const modeKey = V.ap + ':' + V.type + ':' + V.custom;
   if (modeKey !== lastModeKey) {
     lastModeKey = modeKey;
@@ -801,11 +795,11 @@ function refresh() {
   const w = $('waiting');
   if (!linkOk) {
     w.style.display = 'flex';
-    w.innerHTML = `<b>ממתין לטלפון הרובוט…</b><div>באפליקציה בטלפון, במצב רובוט, הזן כתובת תחנת קרקע:</div>` +
-      `<div style="font-size:20px;color:#fff;direction:ltr">${(info.ips || []).join('  /  ') || '…'}</div><div>פורט ${info.udpPort}</div>`;
+    w.innerHTML = `<b>Waiting for the robot phone…</b><div>In the phone app, robot mode, enter the ground station address:</div>` +
+      `<div style="font-size:20px;color:#fff;direction:ltr">${(info.ips || []).join('  /  ') || '…'}</div><div>port ${info.udpPort}</div>`;
   } else if (video.error || !video.frames) {
     w.style.display = 'flex';
-    w.innerHTML = `<b>${video.error || (phone && !phone.videoOn ? 'הווידאו כבוי בטלפון' : 'ממתין לווידאו…')}</b>`;
+    w.innerHTML = `<b>${video.error || (phone && !phone.videoOn ? 'Video is off on the phone' : 'Waiting for video…')}</b>`;
   } else w.style.display = 'none';
 
   refreshCamera();
