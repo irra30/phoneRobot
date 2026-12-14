@@ -176,7 +176,7 @@ const canvas = $('video'), ctx2d = canvas.getContext('2d');
 // rotation is remembered per camera (front and back are usually mounted differently)
 let rotation = +(localStorage.getItem('rot') || 0), rotCam = '';
 $('rot').value = rotation;
-$('rot').onchange = e => { rotation = +e.target.value; localStorage.setItem('rot_' + rotCam, rotation); localStorage.setItem('rot', rotation); };
+$('rot').onchange = e => { rotation = +e.target.value; localStorage.setItem('rot_' + rotCam, rotation); };
 function loadRotation(id) {
   rotCam = id;
   rotation = +(localStorage.getItem('rot_' + id) ?? localStorage.getItem('rot') ?? 0);
@@ -244,7 +244,7 @@ function refreshCamera() {
     const q = $('zoomQuick'); q.innerHTML = '';
     if (c) {
       $('zoom').min = c.zmin; $('zoom').max = c.zmax;
-      for (const z of [0.5, 0.6, 0.7, 1, 2, 3, 5, 7, 10, 20].filter(z => z >= c.zmin - 0.01 && z <= c.zmax + 0.01)) {
+      for (const z of [0.5, 0.6, 0.7, 1, 2, 3, 4, 5, 7, 10, 20].filter(z => z >= c.zmin - 0.01 && z <= c.zmax + 0.01)) {
         const b = document.createElement('button');
         b.textContent = z + 'x'; b.dataset.z = z;
         b.onclick = () => sendZoom(Math.max(c.zmin, Math.min(c.zmax, z)));
