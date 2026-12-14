@@ -15,7 +15,9 @@ object Pkt {
     const val PONG = 5       // air -> ground, echoed timestamp
     const val KEYFRAME = 6   // ground -> air, request an I-frame
     const val CAMERA_CMD = 7 // ground -> air: op(u8) 1=select camera [len(u8) id], 2=zoom [f32], 3=torch [u8]
-    const val CAMERA_INFO = 8 // air -> ground: current id, zoom, torch, then the camera list
+    const val CAMERA_INFO = 8 // air -> ground: current id, zoom, torch, camera list, then aiOn(u8) aiState(u8) aiMs(u16)
+    const val DETECTIONS = 9  // air -> ground: w(u16) h(u16) ms(u16) count(u8) then x y w h (f32, 0..1) score(u8 %) label(len u8 + utf8)
+    const val AI_CMD = 10     // ground -> air: enable(u8)
     const val VIDEO_CHUNK = 1180
 }
 

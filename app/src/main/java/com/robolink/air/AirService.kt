@@ -46,6 +46,7 @@ data class AirStatus(
     val videoOn: Boolean = false,
     val videoText: String = "",
     val gpsFix: Boolean = false,
+    val aiText: String = "",
     val gpsText: String = "",
     val battery: Int = -1,
     val tempC: Float = 0f,
@@ -69,6 +70,7 @@ class AirService : Service() {
     private var fc: FcSerial? = null
     private var video: VideoStreamer? = null
     private var loc: PhoneLocation? = null
+    private var detector: Detector? = null
     private val main = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -111,6 +113,10 @@ class AirService : Service() {
             onStatus = { _, text -> fcText = text },
         ).also { it.tryConnect() }
 
+        detector = Detector(this,
+            onResult = { r -> link?.send(Pkt.DETECTIONS, r.encode()) },
+            onError = { error = it },
+        )
         if (has(Manifest.permission.CAMERA)) startVideo() else error = "אין הרשאת מצלמה"
         if (has(Manifest.permission.ACCESS_FINE_LOCATION)) loc = PhoneLocation(this).also { it.start() }
 
@@ -143,7 +149,10 @@ class AirService : Service() {
         video = VideoStreamer(this, w, h, prefs.fps, prefs.bitrateKbps * 1000, prefs.stabilization,
             onFrame = ::sendVideo,
             onError = { error = it },
-        ).also { it.start() }
+        ).also {
+            it.analyzer = detector?.let { d -> d::process }
+            it.start()
+        }
     }
 
     /** Split an H.264 access unit into UDP-sized chunks. */
@@ -182,6 +191,10 @@ class AirService : Service() {
                 }
                 main.postDelayed({ sendCameraInfo() }, 400)
             }
+            Pkt.AI_CMD -> {
+                detector?.enabled = b.get().toInt() != 0
+                main.postDelayed({ sendCameraInfo() }, 200)
+            }
             Pkt.KEYFRAME -> {
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastKeyReq > 300) { lastKeyReq = now; video?.requestKeyframe() }
@@ -205,6 +218,9 @@ class AirService : Service() {
                 .putFloat(c.zoomMin).putFloat(c.zoomMax).putFloat(c.focalMm)
                 .put((if (c.hasFlash) 1 else 0).toByte())
         }
+        val d = detector
+        b.put((if (d?.enabled == true) 1 else 0).toByte()).put((d?.state ?: 2).toByte())
+            .putShort((d?.lastMs ?: 0).coerceAtMost(65535).toShort())
         link?.send(Pkt.CAMERA_INFO, b.array().copyOf(b.position()))
     }
 
@@ -266,6 +282,7 @@ class AirService : Service() {
                 videoOn = v?.running == true,
                 videoText = if (v != null) "${v.width}x${v.height} · ${fps.toInt()} fps · $kbps kbps" else "כבוי",
                 gpsFix = st.hasFix,
+                aiText = detector?.let { d -> if (!d.enabled) "כבוי" else when (d.state) { 0 -> "טוען מודל…"; 1 -> "פעיל · ${d.lastMs}ms לפריים"; else -> "נכשל" } } ?: "",
                 gpsText = if (p != null) "%.6f, %.6f ±%.0fm".format(p.latitude, p.longitude, p.accuracy) else "מחפש לוויינים…",
                 battery = level, tempC = tempC,
                 error = error,
@@ -277,6 +294,7 @@ class AirService : Service() {
     override fun onDestroy() {
         main.removeCallbacks(tick)
         video?.stop()
+        detector?.close()
         fc?.release()
         loc?.stop()
         link?.close()

@@ -7,3 +7,4 @@ local.properties
 signing/
 *.p12
 *.jks
+app/src/main/assets/*.tflite
