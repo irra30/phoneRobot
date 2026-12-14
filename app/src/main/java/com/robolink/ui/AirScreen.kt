@@ -1,7 +1,13 @@
 package com.robolink.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -23,8 +29,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -36,14 +42,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import kotlinx.coroutines.delay
 import androidx.compose.ui.unit.dp
 import com.robolink.Prefs
 import com.robolink.air.AirService
 import com.robolink.appVersionLabel
 import com.robolink.localIps
 
+private fun ignoresBatteryOptimizations(ctx: Context) =
+    ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
+
+/** Asks Android not to stop the app in the background (Doze / battery saver) during a flight. */
+@SuppressLint("BatteryLife")
+private fun requestBatteryExemption(ctx: Context) {
+    try {
+        ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
+    } catch (_: Exception) {
+        ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    }
+}
+
 @Composable
-fun AirScreen(onBack: () -> Unit) {
+fun AirScreen() {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
     val st by AirService.status.collectAsState()
@@ -54,6 +75,9 @@ fun AirScreen(onBack: () -> Unit) {
     var fps by remember { mutableIntStateOf(prefs.fps) }
     var bitrate by remember { mutableFloatStateOf(prefs.bitrateKbps.toFloat()) }
     var stab by remember { mutableStateOf(prefs.stabilization) }
+    var linkKey by remember { mutableStateOf(prefs.linkKey) }
+    var batteryOk by remember { mutableStateOf(ignoresBatteryOptimizations(ctx)) }
+    LaunchedEffect(Unit) { while (true) { batteryOk = ignoresBatteryOptimizations(ctx); delay(1500) } }
     KeepScreenOn()
 
     val perms = buildList {
@@ -73,6 +97,7 @@ fun AirScreen(onBack: () -> Unit) {
         prefs.fps = fps
         prefs.bitrateKbps = bitrate.toInt()
         prefs.stabilization = stab
+        prefs.linkKey = linkKey.trim()
         launcher.launch(perms)
     }
     val editable = !st.running
@@ -82,9 +107,15 @@ fun AirScreen(onBack: () -> Unit) {
             Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("מצב רובוט", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = onBack) { Text("חזרה") }
+            Text("RoboLink", style = MaterialTheme.typography.headlineMedium)
+            Text("הטלפון שעל הכלי: וידאו, מיקום וטלמטריה מבקר הטיסה לתחנת הקרקע במחשב.",
+                style = MaterialTheme.typography.bodySmall)
+            if (!batteryOk) {
+                Text("אנדרואיד עלול לעצור את השידור ברקע כדי לחסוך סוללה. מומלץ לבטל את חיסכון הסוללה לאפליקציה.",
+                    color = Orange)
+                Button(onClick = { requestBatteryExemption(ctx) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("בטל חיסכון סוללה ל-RoboLink")
+                }
             }
 
             if (st.running) {
@@ -100,6 +131,11 @@ fun AirScreen(onBack: () -> Unit) {
                 StatusRow("GPS טלפון", st.gpsText, st.gpsFix)
                 StatusRow("זיהוי עצמים (AI)", st.aiText.ifEmpty { "—" }, if (st.aiText.startsWith("פעיל")) true else null)
                 StatusRow("סוללה / טמפ׳", "${st.battery}%% · %.1f°C".format(st.tempC), st.tempC < 45)
+                if (st.recText.isNotEmpty()) StatusRow("הקלטה", st.recText, true)
+                if (st.authOn || st.authRejected > 0) StatusRow("אימות קישור",
+                    (if (st.authOn) "מפתח פעיל" else "ללא מפתח") +
+                        if (st.authRejected > 0) " · ${st.authRejected} חבילות נדחו (מפתח שונה בתחנה?)" else "",
+                    st.authRejected == 0L)
                 if (st.error.isNotEmpty()) Text(st.error, color = Red)
                 Text("השידור ממשיך גם כשהמסך כבוי. אפשר לנעול את הטלפון.", style = MaterialTheme.typography.bodySmall)
             } else {
@@ -112,6 +148,10 @@ fun AirScreen(onBack: () -> Unit) {
                     OutlinedTextField(baud, { baud = it }, label = { Text("Baud (USB-UART)") }, singleLine = true,
                         modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 }
+                OutlinedTextField(linkKey, { linkKey = it }, label = { Text("מפתח קישור (לא חובה)") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    visualTransformation = PasswordVisualTransformation(),
+                    supportingText = { Text("אותה סיסמה כמו ב-gcs.py --key. מונע ממכשירים אחרים ברשת לשלוח פקודות.") })
                 Text("רזולוציה")
                 Segmented(listOf(480 to "480p", 720 to "720p", 1080 to "1080p"), height, editable) { height = it }
                 Text("קצב פריימים")

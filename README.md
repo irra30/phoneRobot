@@ -1,17 +1,15 @@
 # RoboLink – an Android phone as a companion computer for a drone / ground robot
 
-One app with two modes (the app's own UI is in Hebrew):
+Two parts:
 
-| Mode | Where | What it does |
+| Part | Where | What it does |
 |---|---|---|
-| **Robot** (מצב רובוט) | Pixel 6 on the vehicle, connected to the flight controller over USB-C | Relays MAVLink to and from the controller, streams H.264 video from the camera, and sends the phone's GPS position, battery and temperature. Optional on-phone object detection |
-| **Ground** (מצב תחנת קרקע) | Android phone/tablet in hand | Full-screen video, artificial horizon, OpenStreetMap map with track, flight mode, battery, GPS, controller messages and commands: ARM/DISARM, mode change, RTL, LAND/HOLD |
-
-There is also a browser ground station for a computer (`ground-station/`, see below) with the joystick, camera control and object-detection overlay.
+| **Android app** (UI in Hebrew) | Pixel 6 on the vehicle, connected to the flight controller over USB-C | Relays MAVLink to and from the controller, streams H.264 video from the camera, sends the phone's GPS position, battery and temperature, records video, and runs optional on-phone object detection |
+| **Ground station** (`ground-station/`) | A computer, in Chrome | Video, map with track, artificial horizon, telemetry and commands: ARM/DISARM, modes, takeoff, land, RTL, fly-to on the map, joystick, camera, video quality and recording, AI overlay. Also forwards MAVLink to QGroundControl |
 
 ```
-[ArduPilot/PX4 controller] --USB-C OTG-- [Pixel 6: robot mode] ==UDP (WiFi / 4G+VPN)==> [ground station]
-                                            camera + GPS
+[ArduPilot/PX4 controller] --USB-C OTG-- [Pixel 6: RoboLink app] ==UDP (WiFi / 4G+VPN)==> [computer: gcs.py + Chrome]
+                                            camera + GPS                                        └─> QGroundControl (UDP 14550)
 ```
 
 ## Building the APK on GitHub (no local dev environment)
@@ -21,7 +19,8 @@ Every push to the repository builds a new APK in GitHub Actions (**Build APK**, 
 1. When the run finishes green, open it and download **RoboLink-apk** under **Artifacts** (a zip with the APK inside).
 2. Copy the APK to the phone and install it (allow installing from unknown sources).
 
-- **Version:** each build is numbered from the Actions run number (`#8` = version `1.8`). The app shows it on its home screen, and the computer ground station shows which version the phone is running.
+- **Checks:** before building, CI runs `tools/check_protocol.py` (the phone, `gcs.py` and `index.html` agree on the protocol) and the unit tests.
+- **Version:** each build is numbered from the Actions run number (`#8` = version `1.8`). The app shows it on its screen, and the computer ground station shows which version the phone is running.
 - **Signing:** to install new builds over the old app, add two repository secrets (Settings → Secrets and variables → Actions): `ROBOLINK_KEYSTORE_B64` (base64 of a PKCS12 keystore with alias `robolink`) and `ROBOLINK_KEYSTORE_PASSWORD`. Without them every build is signed with a random key, and you must uninstall the app before installing a new build.
 
 ## Ground station on a computer (Mac / Windows / Linux)
@@ -33,17 +32,31 @@ cd ground-station
 python3 gcs.py
 ```
 
-Chrome opens `http://localhost:8080` with video, map, artificial horizon, telemetry, phone status and commands. The page shows the computer's IP addresses: enter one of them in the phone, in robot mode, as the ground station IP (port 5600).
+Chrome opens `http://localhost:8080` with video, map, artificial horizon, telemetry, phone status and commands. The page shows the computer's IP addresses: enter one of them in the phone app as the ground station IP (port 5600).
 
 - You can test without a flight controller: video, phone GPS, battery and temperature work, and the controller shows as "not connected".
 - The page must be opened through `localhost`, because video decoding (WebCodecs) does not work from an IP address. Chrome is recommended.
 - If macOS asks whether Python may accept incoming connections, allow it.
+
+### Link key (recommended)
+
+Without a key, any device on the same network that knows the port can send commands to the robot (including ARM). With a key, every packet in both directions is signed (HMAC-SHA256) and replays are rejected:
+
+- In the phone app, before starting, fill in **מפתח קישור** (link key) with a passphrase.
+- Start the ground station with the same passphrase: `python3 gcs.py --key "my passphrase"` (or set `ROBOLINK_KEY`).
+
+If only one side has the key, or they differ, nothing connects and both sides say why. The link is signed, not encrypted: others on the network can still watch the video.
+
+### QGroundControl / Mission Planner at the same time
+
+`gcs.py` forwards the flight controller's MAVLink to UDP `127.0.0.1:14550`, where QGroundControl listens by default: just open QGroundControl on the same computer and it connects by itself (parameters, calibration, missions, logs). Commands from QGroundControl go back to the controller over the same (signed) link. Use `--qgc HOST:PORT` to send elsewhere, or `--no-qgc` to turn it off.
 
 ### Takeoff and landing (copter)
 
 - **🛫 Takeoff** climbs to the altitude in the "Takeoff to … m" field (default 5 m, remembered). On ArduPilot it switches to GUIDED, arms, and sends `MAV_CMD_NAV_TAKEOFF`; if any step fails (e.g. a PreArm check) it stops and shows why. It needs a 3D GPS fix. After takeoff the copter hovers in GUIDED.
 - **🛬 Land** switches to LAND and the copter lands where it is (on a rover this button is HOLD).
 - RTL returns home and lands there.
+- **Fly to a point:** in flight, click the map. After a confirmation the vehicle switches to GUIDED (if it isn't already) and goes there at its current altitude (minimum 3 m); a green marker shows the target until it arrives. Limit 1000 m. ArduPilot copters and rovers only.
 
 ### Joystick (manual control)
 
@@ -61,16 +74,24 @@ The **🎮 Joystick** button enables manual control. Commands are sent as MAVLin
 - When the joystick is turned off, or the link drops, the controller returns to the RC transmitter after `RC_OVERRIDE_TIME` (default 3 seconds).
 - The joystick turns itself off if the controller's heartbeat stops.
 
+### Video
+
+- **Quality:** 480p, 720p (30/60 fps) or 1080p, changed from the ground station in flight (the stream restarts for a second).
+- **Bitrate:** *Auto* (default) lowers the bitrate by 30% when frames are lost and raises it slowly while the link is clean; or pick a fixed value. When the network is too slow the phone drops whole frames instead of building delay.
+- **Latency:** the ground station measures the delay from the phone's camera to the screen (shown next to VID at the top, and under Video).
+- **⏺ Record on the phone:** saves the stream (same quality as sent) to an MP4 in the phone's *Movies/RoboLink* folder, with the rotation set in the ground station.
+
 ### Camera and object detection
 
 - **Camera:** switch between the phone's back and front cameras, zoom (slider, quick buttons, or mouse wheel over the video) and torch. Video rotation is set per camera.
-- **🤖 Object detection:** runs on the phone itself (MediaPipe EfficientDet-Lite0, 80 COCO classes: person, car, dog…), about 8 times a second, and the ground station draws the boxes over the video. Off by default because it heats the phone.
+- **🤖 Object detection:** runs on the phone itself (MediaPipe EfficientDet-Lite0, 80 COCO classes: person, car, dog…), about 8 times a second, on the phone's GPU when possible (CPU otherwise), and the ground station draws the boxes over the video. Off by default because it heats the phone.
 
 ## Hardware
 
 - **Pixel 6 → controller:** a USB-C to USB cable (Micro-USB or USB-C, depending on the controller) that supports OTG. Pixhawk/Cube/Matek/SpeedyBee boards with ArduPilot are detected automatically. A USB-UART adapter (FTDI/CP2102/CH340) to a TELEM port also works: set the app's Baud to match `SERIALx_BAUD`, and `SERIALx_PROTOCOL` to 2.
 - **Power:** in OTG mode the phone does not charge, and if the controller is on USB only, the phone powers it. For long flights use a USB-C hub with PD passthrough fed from a 5V BEC.
 - **Heat:** continuous video encoding heats the Pixel 6's Tensor chip. The ground station shows the phone's temperature (red above 45°C). 720p30 at 2.5 Mbps is recommended, with airflow and no case.
+- **Battery saver:** the app asks to be excluded from Android's battery optimisation, so Android doesn't stop it in the background during a flight. Allow it.
 - **Mounting:** mount the phone in landscape with the camera facing forward, away from the GPS/compass. If the image is upside down or sideways, fix the rotation in the ground station.
 
 ## Network
@@ -91,14 +112,15 @@ The robot app sends to the ground station's IP address (default UDP port 5600), 
 
 ```
 app/src/main/java/com/robolink/
-  mavlink/   Mavlink.kt (MAVLink v1/v2 parser/encoder), VehicleState.kt (vehicle state + flight modes)
-  link/      Protocol.kt (UDP protocol), UdpLink.kt
-  air/       AirService.kt (foreground service), FcSerial.kt (USB), VideoStreamer.kt (Camera2 + H.264), Detector.kt (AI), PhoneLocation.kt
-  ground/    GroundViewModel.kt (telemetry + commands), VideoReceiver.kt (reassembly + decoding)
-  ui/        Compose screens, artificial horizon, map
+  link/      Protocol.kt (UDP protocol), UdpLink.kt (priority queues), LinkAuth.kt (link key)
+  air/       AirService.kt (foreground service), FcSerial.kt (USB), VideoStreamer.kt (Camera2 + H.264),
+             Recorder.kt (MP4), Detector.kt (AI), PhoneLocation.kt
+  ui/        the app's screen
+app/src/test/  unit tests (link key, packet layout)
 ground-station/
-  gcs.py     UDP <-> WebSocket bridge
+  gcs.py     UDP <-> WebSocket bridge, link key, MAVLink forwarding to QGroundControl
   index.html the browser ground station
+tools/check_protocol.py  checks the three protocol implementations agree
 ```
 
 ## ⚠️ Safety
@@ -107,7 +129,5 @@ This has not been flight-tested. Test on the bench without propellers first, and
 
 ## Ideas
 
-- Fly to a point by clicking on the map (GUIDED)
-- Forward MAVLink to QGroundControl on a computer at the same time
-- Change video quality from the ground station in flight
-- Joystick, camera control and AI overlay in the Android ground mode
+- Follow a detected person or vehicle (AI)
+- Fly-to for PX4 (`DO_REPOSITION`)

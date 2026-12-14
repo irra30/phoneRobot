@@ -6,6 +6,7 @@ import android.media.Image
 import android.os.SystemClock
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector
 import java.nio.ByteBuffer
@@ -31,6 +32,7 @@ data class DetResult(val width: Int, val height: Int, val ms: Int, val dets: Lis
 /**
  * On-device object detection with MediaPipe EfficientDet-Lite0 (80 COCO classes: person, car, dog…).
  * Runs on the camera's analysis thread, at most [maxFps] times a second, only while [enabled].
+ * Uses the GPU when it can (faster, less heat) and falls back to the CPU.
  */
 class Detector(
     private val ctx: Context,
@@ -39,7 +41,7 @@ class Detector(
     private val maxFps: Int = 8,
 ) {
     @Volatile var enabled = false
-    /** 0 = not loaded yet, 1 = ready, 2 = failed to load. */
+    /** 0 = not loaded yet, 1 = ready on CPU, 2 = failed to load, 3 = ready on GPU. */
     @Volatile var state = 0; private set
     @Volatile var lastMs = 0; private set
 
@@ -47,6 +49,7 @@ class Detector(
     private var bitmap: Bitmap? = null
     private var pixels = IntArray(0)
     private var lastRun = 0L
+    private var gpuFailed = false
 
     fun process(img: Image) {
         if (!enabled || state == 2) return
@@ -62,7 +65,16 @@ class Detector(
         yuvToBitmap(img, bmp)
 
         val t0 = SystemClock.elapsedRealtime()
-        val res = det.detect(BitmapImageBuilder(bmp).build())
+        val res = try {
+            det.detect(BitmapImageBuilder(bmp).build())
+        } catch (e: Throwable) {
+            if (state != 3) throw e
+            // GPU delegate failed at run time: retry on the CPU from the next frame.
+            gpuFailed = true
+            close()
+            state = 0
+            return
+        }
         lastMs = (SystemClock.elapsedRealtime() - t0).toInt()
 
         val list = res.detections().map { d ->
@@ -73,18 +85,27 @@ class Detector(
         onResult(DetResult(w, h, lastMs, list))
     }
 
-    private fun create(): ObjectDetector? = try {
+    private fun build(delegate: Delegate): ObjectDetector {
         val options = ObjectDetector.ObjectDetectorOptions.builder()
-            .setBaseOptions(BaseOptions.builder().setModelAssetPath("efficientdet_lite0.tflite").build())
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath("efficientdet_lite0.tflite").setDelegate(delegate).build())
             .setRunningMode(RunningMode.IMAGE)
             .setMaxResults(15)
             .setScoreThreshold(0.4f)
             .build()
-        ObjectDetector.createFromOptions(ctx, options).also { detector = it; state = 1 }
-    } catch (e: Throwable) {
-        state = 2
-        onError("AI: טעינת המודל נכשלה – ${e.message}")
-        null
+        return ObjectDetector.createFromOptions(ctx, options)
+    }
+
+    private fun create(): ObjectDetector? {
+        if (!gpuFailed) {
+            try { return build(Delegate.GPU).also { detector = it; state = 3 } } catch (_: Throwable) { gpuFailed = true }
+        }
+        return try {
+            build(Delegate.CPU).also { detector = it; state = 1 }
+        } catch (e: Throwable) {
+            state = 2
+            onError("AI: טעינת המודל נכשלה – ${e.message}")
+            null
+        }
     }
 
     private fun yuvToBitmap(img: Image, bmp: Bitmap) {

@@ -34,17 +34,19 @@ data class CamInfo(
 )
 
 /**
- * Camera -> hardware H.264 encoder -> onFrame(access unit, isKeyframe).
+ * Camera -> hardware H.264 encoder -> onFrame(access unit, isKeyframe, presentation time µs).
  * The encoder keeps running while the camera is switched, so the stream never restarts.
+ * The bitrate can change live; the resolution can't (make a new VideoStreamer).
  */
 class VideoStreamer(
     private val ctx: Context,
     val width: Int,
     val height: Int,
-    private val fps: Int,
-    private val bitrate: Int,
+    val fps: Int,
+    initialBitrate: Int,
     private val stabilization: Boolean,
-    private val onFrame: (ByteArray, Boolean) -> Unit,
+    initialCamera: String?,
+    private val onFrame: (ByteArray, Boolean, Long) -> Unit,
     private val onError: (String) -> Unit,
 ) {
     private val thread = HandlerThread("video-enc").apply { start() }
@@ -58,6 +60,11 @@ class VideoStreamer(
     private var chars: CameraCharacteristics? = null
     private var config: ByteArray? = null
     @Volatile var running = false; private set
+    @Volatile var bitrate = initialBitrate; private set
+    /** The encoder's output format (with SPS/PPS), needed to record to MP4. */
+    @Volatile var outputFormat: MediaFormat? = null; private set
+    /** True if frame timestamps use the phone's elapsedRealtime clock (so latency can be measured). */
+    @Volatile var realtimeClock = false; private set
 
     // Small second camera stream for on-device AI (same field of view and zoom as the video).
     private val analysisThread = HandlerThread("video-analysis").apply { start() }
@@ -67,7 +74,8 @@ class VideoStreamer(
     @Volatile var analyzer: ((Image) -> Unit)? = null
 
     val cameras: List<CamInfo> = listCameras()
-    @Volatile var cameraId: String = cameras.firstOrNull { it.facing == CameraCharacteristics.LENS_FACING_BACK }?.id
+    @Volatile var cameraId: String = initialCamera?.takeIf { id -> cameras.any { it.id == id } }
+        ?: cameras.firstOrNull { it.facing == CameraCharacteristics.LENS_FACING_BACK }?.id
         ?: cameras.firstOrNull()?.id ?: "0"
         private set
     @Volatile var zoom = 1f; private set
@@ -127,7 +135,7 @@ class VideoStreamer(
         }
         c.setCallback(object : MediaCodec.Callback() {
             override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {}
-            override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
+            override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) { outputFormat = format }
             override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
                 onError("מקודד: ${e.diagnosticInfo}")
             }
@@ -144,7 +152,7 @@ class VideoStreamer(
                             val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
                             val cfg = config
                             val out = if (key && cfg != null && firstNalType(data) != 7) cfg + data else data
-                            onFrame(out, key)
+                            onFrame(out, key, info.presentationTimeUs)
                         }
                     }
                     codec.releaseOutputBuffer(index, false)
@@ -173,6 +181,8 @@ class VideoStreamer(
     private fun openCamera(id: String) {
         val c = cm.getCameraCharacteristics(id)
         chars = c
+        realtimeClock = c.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
+            CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
         cm.openCamera(id, object : CameraDevice.StateCallback() {
             override fun onOpened(cam: CameraDevice) {
                 if (id != cameraId) { cam.close(); return } // switched again meanwhile
@@ -316,6 +326,14 @@ class VideoStreamer(
     }
 
     fun requestKeyframe() = handler.post { requestKeyframeNow() }
+
+    /** Changes the encoder bitrate without restarting the stream. */
+    fun setBitrate(bps: Int) = handler.post {
+        try {
+            codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bps) })
+            bitrate = bps
+        } catch (_: Exception) {}
+    }
 
     fun stop() {
         handler.post {
