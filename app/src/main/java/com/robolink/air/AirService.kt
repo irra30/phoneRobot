@@ -20,6 +20,7 @@ import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.robolink.BuildConfig
 import com.robolink.MainActivity
 import com.robolink.Prefs
 import com.robolink.R
@@ -249,6 +250,7 @@ class AirService : Service() {
                 hasFix = loc?.hasFix == true, battery = level, tempC = tempC, thermal = thermal,
                 fcConnected = f?.connected == true, videoOn = v?.running == true,
                 videoW = v?.width ?: 0, videoH = v?.height ?: 0, fps = fps, kbps = kbps, fcRxBytes = fcRx.get(),
+                appVersion = BuildConfig.VERSION_CODE,
             )
             l?.send(Pkt.STATUS, st.encode())
             sendCameraInfo()

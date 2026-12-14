@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.robolink.appVersionLabel
 import com.robolink.localIps
 
 @Composable
@@ -29,6 +30,7 @@ fun HomeScreen(onAir: () -> Unit, onGround: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text("RoboLink", style = MaterialTheme.typography.headlineLarge)
+            Text(appVersionLabel(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("מחשב נלווה לרחפן / רובוט קרקעי: וידאו, מיקום וטלמטריה מבקר ArduPilot / PX4.")
             Button(onClick = onAir, modifier = Modifier.fillMaxWidth().height(72.dp)) {
                 Text("מצב רובוט – הטלפון שעל הכלי", style = MaterialTheme.typography.titleMedium)

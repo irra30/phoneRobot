@@ -12,8 +12,12 @@ android {
         applicationId = "com.robolink"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        // Version = GitHub Actions run number, e.g. 1.23 (abc1234). Local builds: 1.0 (local).
+        val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+        val sha = System.getenv("GITHUB_SHA")?.take(7) ?: "local"
+        versionCode = run.coerceAtLeast(1)
+        versionName = "1.$run"
+        buildConfigField("String", "GIT_SHA", "\"$sha\"")
     }
 
     // Fixed signing key (from the GitHub secrets ROBOLINK_KEYSTORE_B64 / ROBOLINK_KEYSTORE_PASSWORD)
@@ -45,7 +49,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 }
 
 dependencies {
