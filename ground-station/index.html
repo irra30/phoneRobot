@@ -227,7 +227,15 @@ $('videoWrap').addEventListener('wheel', e => {
 }, { passive: false });
 
 function refreshCamera() {
-  if (!cam || performance.now() - camAt > 5000) return;
+  if (!cam || performance.now() - camAt > 5000) {
+    const phoneOn = phone && performance.now() - phoneAt < 3000;
+    $('camBtns').innerHTML = phoneOn
+      ? '<span class="warn">האפליקציה בטלפון ישנה ולא תומכת בשליטה במצלמה – התקן את ה-APK העדכני</span>'
+      : '<span class="small">ממתין לטלפון…</span>';
+    $('torch').style.display = 'none';
+    camKey = '';
+    return;
+  }
   const c = cam.list.find(x => x.id === cam.id);
   const key = cam.id + '|' + cam.list.map(x => x.id).join(',');
   if (key !== camKey) {

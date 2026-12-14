@@ -16,10 +16,28 @@ android {
         versionName = "0.1"
     }
 
+    // Fixed signing key (from the GitHub secrets ROBOLINK_KEYSTORE_B64 / ROBOLINK_KEYSTORE_PASSWORD)
+    // so every build installs as an update over the previous one. Without it: random debug key.
+    val keystore = System.getenv("ROBOLINK_KEYSTORE")
+    val keystorePassword = System.getenv("ROBOLINK_KEYSTORE_PASSWORD")
+    val fixedKey = !keystore.isNullOrEmpty() && !keystorePassword.isNullOrEmpty()
+    if (fixedKey) {
+        signingConfigs.create("robolink") {
+            storeFile = file(keystore!!)
+            storeType = "pkcs12"
+            storePassword = keystorePassword
+            keyAlias = "robolink"
+            keyPassword = keystorePassword
+        }
+    }
+
     buildTypes {
+        debug {
+            if (fixedKey) signingConfig = signingConfigs.getByName("robolink")
+        }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (fixedKey) "robolink" else "debug")
         }
     }
     compileOptions {
