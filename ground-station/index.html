@@ -31,7 +31,8 @@
   button:disabled, select:disabled { opacity: .4; cursor: default; }
   #arm { background: #1b5e20; } #arm.armed { background: var(--red); }
   #mode { background: #0d47a1; }
-  #rtl { background: #e65100; } #hold { background: #4a148c; }
+  #rtl { background: #e65100; } #hold { background: #4a148c; } #takeoff { background: #00838f; }
+  #toAltBox { justify-content: center; } #toAlt { width: 56px; font: inherit; padding: 6px; border-radius: 6px; border: 1px solid var(--line); background: #2a2f37; color: #fff; }
   #msgs { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
   #msgs div { background: #1d2127; padding: 4px 8px; border-radius: 4px; }
   fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
@@ -94,8 +95,10 @@
     <div class="btns">
       <button id="arm">ARM</button>
       <select id="mode"><option>Flight mode</option></select>
+      <button id="takeoff">🛫 Takeoff</button>
+      <button id="hold">🛬 Land</button>
       <button id="rtl">RTL – Return home</button>
-      <button id="hold">LAND / HOLD</button>
+      <label class="row small" id="toAltBox">Takeoff to <input type="number" id="toAlt" min="1" max="120" step="1"> m</label>
       <button id="manualBtn">🎮 Joystick: off</button>
     </div>
     <div id="manualInfo" class="small"></div>
@@ -481,7 +484,7 @@ function requestStream(sid, rate) {
 // ---------------- vehicle state ----------------
 const V = {
   sys: -1, comp: -1, hb: 0, type: 0, ap: 0, armed: false, custom: 0, roll: 0, pitch: 0,
-  lat: 0, lon: 0, alt: 0, gs: 0, vs: 0, hdg: 0, thr: 0, batV: 0, batPct: -1, fix: 0, sats: 0,
+  lat: 0, lon: 0, alt: 0, altMsl: 0, gs: 0, vs: 0, hdg: 0, thr: 0, batV: 0, batPct: -1, fix: 0, sats: 0,
 };
 let lastAtt = 0, lastStreamReq = 0;
 const messages = [];
@@ -507,7 +510,7 @@ function onMav(m) {
   if (m.id === 77) {
     const res = ['accepted', 'temporarily rejected', 'denied', 'unsupported', 'failed', 'in progress'][d.getUint8(2)] || d.getUint8(2);
     const cmd = d.getUint16(0, true);
-    addMsg(`${cmd === 400 ? 'Arm/disarm' : cmd === 176 ? 'Mode change' : 'Command ' + cmd}: ${res}`, d.getUint8(2) === 0 ? 6 : 3);
+    addMsg(`${cmd === 400 ? 'Arm/disarm' : cmd === 176 ? 'Mode change' : cmd === 22 ? 'Takeoff' : 'Command ' + cmd}: ${res}`, d.getUint8(2) === 0 ? 6 : 3);
     return;
   }
   if (m.comp !== V.comp) return;
@@ -515,7 +518,7 @@ function onMav(m) {
     case 1: V.batV = d.getUint16(14, true) / 1000; V.batPct = d.getInt8(30); break;
     case 24: V.fix = d.getUint8(28); V.sats = d.getUint8(29) === 255 ? 0 : d.getUint8(29); break;
     case 30: lastAtt = now; V.roll = d.getFloat32(4, true) * 180 / Math.PI; V.pitch = d.getFloat32(8, true) * 180 / Math.PI; break;
-    case 33: V.lat = d.getInt32(4, true) / 1e7; V.lon = d.getInt32(8, true) / 1e7; V.alt = d.getInt32(16, true) / 1000;
+    case 33: V.lat = d.getInt32(4, true) / 1e7; V.lon = d.getInt32(8, true) / 1e7; V.alt = d.getInt32(16, true) / 1000; V.altMsl = d.getInt32(12, true) / 1000;
       if (d.getUint16(26, true) !== 65535) V.hdg = d.getUint16(26, true) / 100; break;
     case 74: V.gs = d.getFloat32(4, true); V.vs = d.getFloat32(12, true); V.hdg = d.getInt16(16, true); V.thr = d.getUint16(18, true); break;
   }
@@ -557,7 +560,8 @@ function command(cmd, ...p) {
   sendMav(commandLong(cmd, p));
 }
 const setMode = m => command(176, 1, m.p2, m.p3);
-const findMode = (...names) => modeList().find(m => names.includes(m.name));
+// first available mode in order of preference
+const findMode = (...names) => { const l = modeList(); for (const n of names) { const m = l.find(x => x.name === n); if (m) return m; } };
 
 $('arm').onclick = () => {
   const arm = !V.armed;
@@ -565,7 +569,53 @@ $('arm').onclick = () => {
 };
 $('mode').onchange = e => { const m = modeList().find(x => x.name === e.target.value); if (m) setMode(m); };
 $('rtl').onclick = () => { const m = findMode('RTL', 'RETURN', 'SMART_RTL'); m ? setMode(m) : addMsg('No RTL mode', 4); };
-$('hold').onclick = () => { const m = findMode('HOLD', 'LAND', 'LOITER'); m && setMode(m); };
+$('hold').onclick = () => {
+  const m = vclass() === 'rover' ? findMode('HOLD', 'LOITER') : findMode('LAND');
+  m ? setMode(m) : addMsg('No LAND/HOLD mode', 4);
+};
+
+// ---------------- takeoff ----------------
+// ArduCopter: GUIDED -> arm -> MAV_CMD_NAV_TAKEOFF (param7 = altitude above home, m).
+// PX4: arm -> MAV_CMD_NAV_TAKEOFF (param7 = altitude AMSL).
+$('toAlt').value = localStorage.getItem('toAlt') || 5;
+$('toAlt').onchange = e => localStorage.setItem('toAlt', e.target.value);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function waitFor(cond, ms) {
+  const t0 = performance.now();
+  while (performance.now() - t0 < ms) { if (cond()) return true; await sleep(100); }
+  return cond();
+}
+let takeoffBusy = false;
+async function takeoff(alt) {
+  if (takeoffBusy) return;
+  takeoffBusy = true;
+  try {
+    if (V.ap !== 12) {
+      const guided = findMode('GUIDED');
+      if (!guided) { addMsg('Takeoff: this vehicle has no GUIDED mode', 3); return; }
+      if (modeName() !== 'GUIDED') {
+        addMsg('Takeoff: switching to GUIDED…', 6);
+        setMode(guided);
+        if (!await waitFor(() => modeName() === 'GUIDED', 3000)) { addMsg('Takeoff aborted: could not switch to GUIDED', 3); return; }
+      }
+    }
+    if (!V.armed) {
+      addMsg('Takeoff: arming…', 6);
+      command(400, 1);
+      if (!await waitFor(() => V.armed, 5000)) { addMsg('Takeoff aborted: arming failed (see the PreArm messages)', 3); return; }
+    }
+    if (V.ap === 12) command(22, 0, 0, 0, NaN, NaN, NaN, V.altMsl + alt);
+    else command(22, 0, 0, 0, 0, 0, 0, alt);
+    addMsg(`Taking off to ${alt} m`, 6);
+  } finally { takeoffBusy = false; }
+}
+$('takeoff').onclick = () => {
+  const alt = Math.round(+$('toAlt').value);
+  if (!(alt >= 1 && alt <= 120)) { addMsg('Takeoff altitude must be 1–120 m', 4); return; }
+  if (V.fix < 3) { addMsg('Takeoff needs a 3D GPS fix', 4); return; }
+  if (V.armed && V.alt > 1) { addMsg('Already flying', 4); return; }
+  if (confirm(`Take off to ${alt} m?\nThe drone will switch to GUIDED, arm and climb. Make sure the area is clear.`)) takeoff(alt);
+};
 
 // ---------------- joystick (MANUAL_CONTROL) ----------------
 // Sticks are -1..1, y positive = up. Mode 2: left = throttle/yaw, right = pitch/roll.
@@ -766,8 +816,13 @@ function refresh() {
 
   const arm = $('arm');
   arm.textContent = V.armed ? 'DISARM' : 'ARM'; arm.classList.toggle('armed', V.armed);
-  for (const id of ['arm', 'mode', 'rtl', 'hold']) $(id).disabled = !fcAlive;
-  $('hold').textContent = vclass() === 'rover' ? 'HOLD – Stop' : 'LAND';
+  for (const id of ['arm', 'mode', 'rtl', 'hold', 'takeoff']) $(id).disabled = !fcAlive;
+  const canFly = vclass() !== 'rover';
+  $('takeoff').style.display = canFly ? '' : 'none';
+  $('toAltBox').style.display = canFly ? '' : 'none';
+  $('takeoff').disabled = !fcAlive || takeoffBusy;
+  $('takeoff').textContent = takeoffBusy ? '🛫 Taking off…' : '🛫 Takeoff';
+  $('hold').textContent = vclass() === 'rover' ? 'HOLD – Stop' : '🛬 Land';
   const rover = V.ap !== 12 && vclass() === 'rover';
   $('lblL').textContent = rover ? 'Throttle (fwd/back)' : 'Throttle / Yaw';
   $('lblR').textContent = rover ? 'Steering' : 'Pitch / Roll';
