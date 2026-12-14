@@ -1,0 +1,130 @@
+package com.robolink.ui
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.robolink.Prefs
+import com.robolink.air.AirService
+import com.robolink.localIps
+
+@Composable
+fun AirScreen(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val prefs = remember { Prefs(ctx) }
+    val st by AirService.status.collectAsState()
+    var host by remember { mutableStateOf(prefs.groundHost) }
+    var port by remember { mutableStateOf(prefs.port.toString()) }
+    var baud by remember { mutableStateOf(prefs.baud.toString()) }
+    var height by remember { mutableIntStateOf(prefs.videoHeight) }
+    var fps by remember { mutableIntStateOf(prefs.fps) }
+    var bitrate by remember { mutableFloatStateOf(prefs.bitrateKbps.toFloat()) }
+    var stab by remember { mutableStateOf(prefs.stabilization) }
+    KeepScreenOn()
+
+    val perms = buildList {
+        add(Manifest.permission.CAMERA)
+        add(Manifest.permission.ACCESS_FINE_LOCATION)
+        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+    }.toTypedArray()
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        AirService.start(ctx)
+    }
+    fun startAir() {
+        prefs.groundHost = host.trim()
+        port.toIntOrNull()?.let { prefs.port = it }
+        baud.toIntOrNull()?.let { prefs.baud = it }
+        prefs.videoHeight = height
+        prefs.fps = fps
+        prefs.bitrateKbps = bitrate.toInt()
+        prefs.stabilization = stab
+        launcher.launch(perms)
+    }
+    val editable = !st.running
+
+    Surface(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("מצב רובוט", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = onBack) { Text("חזרה") }
+            }
+
+            if (st.running) {
+                Button(
+                    onClick = { AirService.stop(ctx) },
+                    colors = ButtonDefaults.buttonColors(containerColor = Red),
+                    modifier = Modifier.fillMaxWidth().height(60.dp),
+                ) { Text("עצור שידור") }
+                StatusRow("תחנת קרקע", st.ground + if (st.groundOk) " · מחובר" else " · אין תגובה", st.groundOk)
+                StatusRow("בקר טיסה", st.fcText.ifEmpty { "—" }, st.fcConnected)
+                StatusRow("MAVLink", "התקבל ${st.fcRxBytes / 1024} KB · נשלח ${st.fcTxBytes / 1024} KB", st.fcRxBytes > 0)
+                StatusRow("וידאו", st.videoText, st.videoOn)
+                StatusRow("GPS טלפון", st.gpsText, st.gpsFix)
+                StatusRow("סוללה / טמפ׳", "${st.battery}%% · %.1f°C".format(st.tempC), st.tempC < 45)
+                if (st.error.isNotEmpty()) Text(st.error, color = Red)
+                Text("השידור ממשיך גם כשהמסך כבוי. אפשר לנעול את הטלפון.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                OutlinedTextField(host, { host = it }, label = { Text("כתובת IP של תחנת הקרקע") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(port, { port = it }, label = { Text("פורט UDP") }, singleLine = true,
+                        modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    OutlinedTextField(baud, { baud = it }, label = { Text("Baud (USB-UART)") }, singleLine = true,
+                        modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                }
+                Text("רזולוציה")
+                Segmented(listOf(480 to "480p", 720 to "720p", 1080 to "1080p"), height, editable) { height = it }
+                Text("קצב פריימים")
+                Segmented(listOf(30 to "30", 60 to "60"), fps, editable) { fps = it }
+                Text("קצב נתונים: ${bitrate.toInt()} kbps")
+                Slider(bitrate, { bitrate = (it / 250).toInt() * 250f }, valueRange = 500f..8000f, enabled = editable)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("ייצוב תמונה (EIS)", modifier = Modifier.weight(1f))
+                    Switch(stab, { stab = it }, enabled = editable)
+                }
+                Button(onClick = ::startAir, modifier = Modifier.fillMaxWidth().height(60.dp)) { Text("התחל שידור") }
+                Text("חבר את בקר הטיסה ב-USB-C (OTG). בפעם הראשונה יופיע חלון אישור USB.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            Text("כתובות הטלפון הזה: " + localIps().joinToString("  "), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 3DR / PX4 -->
+    <usb-device vendor-id="9900" />
+    <!-- ArduPilot ChibiOS (pid.codes) -->
+    <usb-device vendor-id="4617" />
+    <!-- CubePilot -->
+    <usb-device vendor-id="11694" />
+    <!-- Holybro -->
+    <usb-device vendor-id="12642" />
+    <!-- STMicro (Matek, SpeedyBee, etc.) -->
+    <usb-device vendor-id="1155" />
+    <!-- FTDI, CP210x, CH34x USB-UART adapters -->
+    <usb-device vendor-id="1027" />
+    <usb-device vendor-id="4292" />
+    <usb-device vendor-id="6790" />
+</resources>

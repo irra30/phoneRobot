@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>RoboLink – תחנת קרקע</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root { --panel: #15181d; --line: #2a2f37; --text: #e6e8eb; --dim: #8a929c; --green: #2ecc71; --red: #e74c3c; --orange: #f39c12; --blue: #4fc3f7; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0b0d10; color: var(--text); font: 14px -apple-system, "Segoe UI", Arial, sans-serif; }
+  body { display: grid; grid-template-rows: auto 1fr; }
+  #top { display: flex; gap: 18px; align-items: center; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  #top .brand { font-weight: 700; color: var(--blue); }
+  .chip { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ok { color: var(--green); } .bad { color: var(--red); } .warn { color: var(--orange); } .dim { color: var(--dim); }
+  #main { display: grid; grid-template-columns: 1fr 380px; min-height: 0; direction: ltr; }
+  #videoWrap { position: relative; background: #000; min-height: 0; }
+  #video { width: 100%; height: 100%; display: block; }
+  #waiting { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; direction: rtl; color: var(--dim); pointer-events: none; }
+  #waiting b { color: var(--text); font-size: 22px; }
+  #side { direction: rtl; display: flex; flex-direction: column; gap: 10px; padding: 10px; background: var(--panel); border-inline-start: 1px solid var(--line); overflow-y: auto; }
+  #map { height: 280px; border-radius: 8px; background: #1d2127; flex-shrink: 0; }
+  .row { display: flex; gap: 10px; align-items: center; }
+  #adi { flex-shrink: 0; }
+  #nums { display: grid; grid-template-columns: auto auto; gap: 2px 12px; font-variant-numeric: tabular-nums; direction: ltr; }
+  #nums span:nth-child(odd) { color: var(--dim); }
+  .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  button, select { font: inherit; font-weight: 700; color: #fff; border: 0; border-radius: 8px; padding: 10px; cursor: pointer; }
+  button:disabled, select:disabled { opacity: .4; cursor: default; }
+  #arm { background: #1b5e20; } #arm.armed { background: var(--red); }
+  #mode { background: #0d47a1; }
+  #rtl { background: #e65100; } #hold { background: #4a148c; }
+  #msgs { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+  #msgs div { background: #1d2127; padding: 4px 8px; border-radius: 4px; }
+  fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  legend { color: var(--dim); padding: 0 4px; }
+  .small { font-size: 12px; color: var(--dim); }
+  .vehicle-icon { width: 34px; height: 34px; }
+</style>
+</head>
+<body>
+<div id="top">
+  <span class="brand">RoboLink</span>
+  <span class="chip" id="cLink">NO LINK</span>
+  <span class="chip" id="cFc">NO FC</span>
+  <span class="chip" id="cArm"></span>
+  <span class="chip" id="cBat"></span>
+  <span class="chip" id="cGps"></span>
+  <span class="chip" id="cPhone"></span>
+  <span class="chip" id="cVid"></span>
+</div>
+<div id="main">
+  <div id="videoWrap">
+    <canvas id="video"></canvas>
+    <div id="waiting"></div>
+  </div>
+  <div id="side">
+    <div id="map"></div>
+    <label class="row small"><input type="checkbox" id="follow" checked> עקוב אחרי הכלי</label>
+    <div class="row">
+      <canvas id="adi" width="150" height="150"></canvas>
+      <div id="nums">
+        <span>ALT</span><b id="nAlt">–</b>
+        <span>GS</span><b id="nGs">–</b>
+        <span>VS</span><b id="nVs">–</b>
+        <span>HDG</span><b id="nHdg">–</b>
+        <span>THR</span><b id="nThr">–</b>
+        <span>BAT</span><b id="nBat">–</b>
+      </div>
+    </div>
+    <div class="btns">
+      <button id="arm">ARM</button>
+      <select id="mode"><option>מצב טיסה</option></select>
+      <button id="rtl">RTL – חזור הביתה</button>
+      <button id="hold">LAND / HOLD</button>
+    </div>
+    <div id="msgs"></div>
+    <fieldset>
+      <legend>טלפון הרובוט</legend>
+      <div id="phoneInfo" class="small">—</div>
+    </fieldset>
+    <fieldset>
+      <legend>הגדרות</legend>
+      <label class="row small">סיבוב וידאו
+        <select id="rot" style="background:#2a2f37;padding:4px">
+          <option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option>
+        </select>
+      </label>
+    </fieldset>
+  </div>
+</div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const MAGIC = 0x52, T = { MAV: 1, VIDEO: 2, STATUS: 3, PING: 4, PONG: 5, KEYFRAME: 6 };
+
+// ---------------- link ----------------
+let ws = null, info = { remote: '', ips: [], udpPort: 5600 };
+let lastRx = 0, rxBytes = 0, rxKbps = 0, rtt = -1;
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = e => {
+    if (typeof e.data === 'string') { info = JSON.parse(e.data); return; }
+    onPacket(new Uint8Array(e.data));
+  };
+  ws.onclose = () => setTimeout(connect, 1000);
+}
+function send(type, body) {
+  if (!ws || ws.readyState !== 1) return;
+  const p = new Uint8Array(body.length + 2);
+  p[0] = MAGIC; p[1] = type; p.set(body, 2);
+  ws.send(p);
+}
+function onPacket(p) {
+  lastRx = performance.now(); rxBytes += p.length;
+  const body = p.subarray(2);
+  const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  try {
+    switch (p[1]) {
+      case T.MAV: mav.feed(body); break;
+      case T.VIDEO: video.onChunk(dv, body); break;
+      case T.STATUS: phone = decodeStatus(dv); phoneAt = performance.now(); break;
+      case T.PONG: rtt = Date.now() - Number(dv.getBigInt64(0)); break;
+    }
+  } catch (e) { console.warn('bad packet', e); }
+}
+
+// ---------------- phone status ----------------
+let phone = null, phoneAt = 0;
+function decodeStatus(d) {
+  return {
+    lat: d.getFloat64(0), lon: d.getFloat64(8), alt: d.getFloat32(16), speed: d.getFloat32(20),
+    bearing: d.getFloat32(24), accuracy: d.getFloat32(28), hasFix: d.getUint8(32) !== 0,
+    battery: d.getInt8(33), tempC: d.getFloat32(34), thermal: d.getInt8(38),
+    fcConnected: d.getUint8(39) !== 0, videoOn: d.getUint8(40) !== 0,
+    videoW: d.getUint16(41), videoH: d.getUint16(43), fps: d.getFloat32(45), kbps: d.getInt32(49),
+  };
+}
+
+// ---------------- video (WebCodecs H.264) ----------------
+const canvas = $('video'), ctx2d = canvas.getContext('2d');
+let rotation = +(localStorage.getItem('rot') || 0);
+$('rot').value = rotation;
+$('rot').onchange = e => { rotation = +e.target.value; localStorage.setItem('rot', rotation); };
+
+function avcCodec(d) {
+  for (let i = 0; i + 7 < d.length; i++) {
+    if (d[i] === 0 && d[i + 1] === 0 && d[i + 2] === 1 && (d[i + 3] & 0x1f) === 7) {
+      const h = x => x.toString(16).padStart(2, '0');
+      return 'avc1.' + h(d[i + 4]) + h(d[i + 5]) + h(d[i + 6]);
+    }
+  }
+  return null;
+}
+
+const video = {
+  partials: new Map(), lastDone: -1, needKey: true, lastKeyReq: 0, decoder: null, frames: 0, fps: 0, error: '',
+  onChunk(dv, body) {
+    const id = dv.getInt32(0), idx = dv.getUint16(4), count = dv.getUint16(6), key = (dv.getUint8(8) & 1) !== 0;
+    if (!count || idx >= count) return;
+    if (this.lastDone >= 0 && id <= this.lastDone) {
+      if (this.lastDone - id > 300) { this.lastDone = -1; this.partials.clear(); this.needKey = true; }
+      else return;
+    }
+    let p = this.partials.get(id);
+    if (!p) { p = { parts: new Array(count), got: 0, bytes: 0, key }; this.partials.set(id, p); }
+    if (p.parts[idx]) return;
+    const d = body.slice(9);
+    p.parts[idx] = d; p.got++; p.bytes += d.length;
+    if (p.got === count) {
+      this.partials.delete(id);
+      const gap = this.lastDone >= 0 && id !== this.lastDone + 1;
+      this.lastDone = id;
+      for (const k of this.partials.keys()) if (k < id) this.partials.delete(k);
+      if (gap && !key) this.needKey = true;
+      if (this.needKey && !key) { this.askKey(); return; }
+      if (key) this.needKey = false;
+      const out = new Uint8Array(p.bytes);
+      let o = 0;
+      for (const part of p.parts) { out.set(part, o); o += part.length; }
+      this.decode(out, key);
+    } else if (this.partials.size > 20) {
+      for (const k of this.partials.keys()) if (k < id - 10) this.partials.delete(k);
+    }
+  },
+  askKey() {
+    const n = performance.now();
+    if (n - this.lastKeyReq > 400) { this.lastKeyReq = n; send(T.KEYFRAME, new Uint8Array(0)); }
+  },
+  fail(msg) { this.error = msg; try { this.decoder && this.decoder.close(); } catch (_) {} this.decoder = null; this.needKey = true; this.askKey(); },
+  decode(data, key) {
+    if (!('VideoDecoder' in window)) { this.error = 'הדפדפן לא תומך בפענוח וידאו (WebCodecs). פתח ב-Chrome דרך http://localhost'; return; }
+    if (!this.decoder || this.decoder.state === 'closed') {
+      if (!key) { this.askKey(); return; }
+      const codec = avcCodec(data);
+      if (!codec) return;
+      this.decoder = new VideoDecoder({
+        output: f => { this.frames++; drawVideo(f); f.close(); },
+        error: e => this.fail('שגיאת פענוח: ' + e.message),
+      });
+      this.decoder.configure({ codec, optimizeForLatency: true });
+      this.error = '';
+    }
+    if (this.decoder.decodeQueueSize > 8) { this.fail('הפענוח מפגר – מאתחל'); return; }
+    try {
+      this.decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: Math.round(performance.now() * 1000), data }));
+    } catch (e) { this.fail(e.message); }
+  },
+};
+
+function drawVideo(f) {
+  const dpr = window.devicePixelRatio || 1;
+  const W = Math.round(canvas.clientWidth * dpr), H = Math.round(canvas.clientHeight * dpr);
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+  const vw = f.displayWidth, vh = f.displayHeight;
+  const [cw, ch] = rotation % 180 ? [vh, vw] : [vw, vh];
+  const s = Math.min(W / cw, H / ch);
+  ctx2d.fillStyle = '#000'; ctx2d.fillRect(0, 0, W, H);
+  ctx2d.save();
+  ctx2d.translate(W / 2, H / 2); ctx2d.rotate(rotation * Math.PI / 180); ctx2d.scale(s, s);
+  ctx2d.drawImage(f, -vw / 2, -vh / 2, vw, vh);
+  ctx2d.restore();
+}
+
+// ---------------- MAVLink ----------------
+const CRC_EXTRA = { 0: 50, 1: 124, 11: 89, 24: 24, 30: 39, 33: 104, 66: 148, 74: 20, 76: 152, 77: 143, 253: 83 };
+function crcAcc(b, crc) {
+  let t = (b ^ (crc & 0xff)) & 0xff;
+  t = (t ^ (t << 4)) & 0xff;
+  return ((crc >>> 8) ^ (t << 8) ^ (t << 3) ^ (t >>> 4)) & 0xffff;
+}
+const mav = {
+  buf: new Uint8Array(0),
+  feed(d) {
+    const b = new Uint8Array(this.buf.length + d.length);
+    b.set(this.buf); b.set(d, this.buf.length);
+    let i = 0;
+    for (;;) {
+      while (i < b.length && b[i] !== 0xFE && b[i] !== 0xFD) i++;
+      if (i >= b.length) break;
+      const v2 = b[i] === 0xFD, hdr = v2 ? 10 : 6;
+      if (b.length - i < hdr) break;
+      const plen = b[i + 1], sig = (v2 && (b[i + 2] & 1)) ? 13 : 0, total = hdr + plen + 2 + sig;
+      if (b.length - i < total) break;
+      let sys, comp, id;
+      if (v2) { sys = b[i + 5]; comp = b[i + 6]; id = b[i + 7] | (b[i + 8] << 8) | (b[i + 9] << 16); }
+      else { sys = b[i + 3]; comp = b[i + 4]; id = b[i + 5]; }
+      const ex = CRC_EXTRA[id];
+      if (ex === undefined) { i += total; continue; }
+      let crc = 0xffff;
+      for (let k = i + 1; k < i + hdr + plen; k++) crc = crcAcc(b[k], crc);
+      crc = crcAcc(ex, crc);
+      if (crc !== (b[i + hdr + plen] | (b[i + hdr + plen + 1] << 8))) { i++; continue; }
+      const pl = new Uint8Array(255);
+      pl.set(b.subarray(i + hdr, i + hdr + plen));
+      onMav({ id, sys, comp, d: new DataView(pl.buffer), raw: pl });
+      i += total;
+    }
+    this.buf = b.slice(i);
+  },
+};
+let seq = 0;
+function mavFrame(id, payload) {
+  const out = new Uint8Array(8 + payload.length);
+  out.set([0xFE, payload.length, seq, 255, 190, id]);
+  seq = (seq + 1) & 255;
+  out.set(payload, 6);
+  let crc = 0xffff;
+  for (let k = 1; k < 6 + payload.length; k++) crc = crcAcc(out[k], crc);
+  crc = crcAcc(CRC_EXTRA[id], crc);
+  out[6 + payload.length] = crc & 255; out[7 + payload.length] = crc >> 8;
+  return out;
+}
+const gcsHeartbeat = () => { const p = new Uint8Array(9); p.set([6, 8, 0, 4, 3], 4); return mavFrame(0, p); };
+function commandLong(cmd, params) {
+  const p = new DataView(new ArrayBuffer(33));
+  for (let k = 0; k < 7; k++) p.setFloat32(k * 4, params[k] || 0, true);
+  p.setUint16(28, cmd, true); p.setUint8(30, V.sys); p.setUint8(31, V.comp);
+  return mavFrame(76, new Uint8Array(p.buffer));
+}
+function requestStream(sid, rate) {
+  const p = new DataView(new ArrayBuffer(6));
+  p.setUint16(0, rate, true); p.setUint8(2, V.sys); p.setUint8(3, V.comp); p.setUint8(4, sid); p.setUint8(5, 1);
+  return mavFrame(66, new Uint8Array(p.buffer));
+}
+
+// ---------------- vehicle state ----------------
+const V = {
+  sys: -1, comp: -1, hb: 0, type: 0, ap: 0, armed: false, custom: 0, roll: 0, pitch: 0,
+  lat: 0, lon: 0, alt: 0, gs: 0, vs: 0, hdg: 0, thr: 0, batV: 0, batPct: -1, fix: 0, sats: 0,
+};
+let lastAtt = 0, lastStreamReq = 0;
+const messages = [];
+function addMsg(text, sev) { messages.push({ text, sev, t: performance.now() }); while (messages.length > 6) messages.shift(); }
+
+function onMav(m) {
+  const d = m.d, now = performance.now();
+  if (m.id === 0) {
+    const type = d.getUint8(4), ap = d.getUint8(5);
+    if (ap === 8 || type === 6) return;
+    if (V.sys < 0) { V.sys = m.sys; V.comp = m.comp; addMsg(`בקר טיסה זוהה (sysid ${m.sys})`, 6); requestStreams(); }
+    if (m.sys !== V.sys || m.comp !== V.comp) return;
+    const armed = (d.getUint8(6) & 0x80) !== 0;
+    if (V.hb && armed !== V.armed) addMsg(armed ? 'חומש (ARMED)' : 'נוטרל (DISARMED)', 4);
+    Object.assign(V, { hb: now, type, ap, armed, custom: d.getUint32(0, true) });
+    return;
+  }
+  if (m.sys !== V.sys) return;
+  if (m.id === 253) {
+    let s = ''; for (let k = 1; k < 51 && m.raw[k]; k++) s += String.fromCharCode(m.raw[k]);
+    addMsg(s, d.getUint8(0)); return;
+  }
+  if (m.id === 77) {
+    const res = ['התקבל', 'נדחה זמנית', 'נדחה', 'לא נתמך', 'נכשל', 'בתהליך'][d.getUint8(2)] || d.getUint8(2);
+    const cmd = d.getUint16(0, true);
+    addMsg(`${cmd === 400 ? 'חימוש/ניטרול' : cmd === 176 ? 'החלפת מצב' : 'פקודה ' + cmd}: ${res}`, d.getUint8(2) === 0 ? 6 : 3);
+    return;
+  }
+  if (m.comp !== V.comp) return;
+  switch (m.id) {
+    case 1: V.batV = d.getUint16(14, true) / 1000; V.batPct = d.getInt8(30); break;
+    case 24: V.fix = d.getUint8(28); V.sats = d.getUint8(29) === 255 ? 0 : d.getUint8(29); break;
+    case 30: lastAtt = now; V.roll = d.getFloat32(4, true) * 180 / Math.PI; V.pitch = d.getFloat32(8, true) * 180 / Math.PI; break;
+    case 33: V.lat = d.getInt32(4, true) / 1e7; V.lon = d.getInt32(8, true) / 1e7; V.alt = d.getInt32(16, true) / 1000;
+      if (d.getUint16(26, true) !== 65535) V.hdg = d.getUint16(26, true) / 100; break;
+    case 74: V.gs = d.getFloat32(4, true); V.vs = d.getFloat32(12, true); V.hdg = d.getInt16(16, true); V.thr = d.getUint16(18, true); break;
+  }
+}
+function requestStreams() {
+  if (V.sys < 0) return;
+  lastStreamReq = performance.now();
+  sendMav(requestStream(0, 4)); sendMav(requestStream(10, 15)); sendMav(requestStream(6, 5));
+}
+const sendMav = b => send(T.MAV, b);
+
+// ---------------- flight modes ----------------
+const MODES = {
+  copter: { 0: 'STABILIZE', 1: 'ACRO', 2: 'ALT_HOLD', 3: 'AUTO', 4: 'GUIDED', 5: 'LOITER', 6: 'RTL', 7: 'CIRCLE', 9: 'LAND', 16: 'POSHOLD', 17: 'BRAKE', 21: 'SMART_RTL' },
+  rover: { 0: 'MANUAL', 1: 'ACRO', 3: 'STEERING', 4: 'HOLD', 5: 'LOITER', 6: 'FOLLOW', 10: 'AUTO', 11: 'RTL', 12: 'SMART_RTL', 15: 'GUIDED' },
+  plane: { 0: 'MANUAL', 2: 'STABILIZE', 5: 'FBWA', 6: 'FBWB', 7: 'CRUISE', 10: 'AUTO', 11: 'RTL', 12: 'LOITER', 15: 'GUIDED', 18: 'QHOVER', 19: 'QLOITER', 20: 'QLAND', 21: 'QRTL' },
+};
+const PX4 = [['MANUAL', 1, 0], ['STABILIZED', 7, 0], ['ALTITUDE', 2, 0], ['POSITION', 3, 0], ['HOLD', 4, 3], ['MISSION', 4, 4], ['RETURN', 4, 5], ['LAND', 4, 6]];
+function vclass() {
+  if ([10, 11].includes(V.type)) return 'rover';
+  if ([1, 16, 19, 20, 21, 22, 23, 24, 25].includes(V.type)) return 'plane';
+  return 'copter';
+}
+function modeList() {
+  if (V.ap === 12) return PX4.map(([n, a, b]) => ({ name: n, p2: a, p3: b }));
+  return Object.entries(MODES[vclass()]).map(([k, n]) => ({ name: n, p2: +k, p3: 0 }));
+}
+function modeName() {
+  if (!V.hb) return '—';
+  if (V.ap === 12) {
+    const main = (V.custom >>> 16) & 255, sub = (V.custom >>> 24) & 255;
+    const m = PX4.find(([, a, b]) => a === main && (main !== 4 || b === sub));
+    return m ? m[0] : 'PX4 ' + V.custom;
+  }
+  return MODES[vclass()][V.custom] || 'MODE ' + V.custom;
+}
+function command(cmd, ...p) {
+  if (V.sys < 0) { addMsg('אין חיבור לבקר טיסה', 4); return; }
+  sendMav(commandLong(cmd, p));
+}
+const setMode = m => command(176, 1, m.p2, m.p3);
+const findMode = (...names) => modeList().find(m => names.includes(m.name));
+
+$('arm').onclick = () => {
+  const arm = !V.armed;
+  if (confirm(arm ? 'לחמש מנועים? ודא שהאזור פנוי.' : 'לנטרל מנועים? (ניטרול באוויר יפיל רחפן)')) command(400, arm ? 1 : 0);
+};
+$('mode').onchange = e => { const m = modeList().find(x => x.name === e.target.value); if (m) setMode(m); };
+$('rtl').onclick = () => { const m = findMode('RTL', 'RETURN', 'SMART_RTL'); m ? setMode(m) : addMsg('אין מצב RTL', 4); };
+$('hold').onclick = () => { const m = findMode('HOLD', 'LAND', 'LOITER'); m && setMode(m); };
+
+// ---------------- artificial horizon ----------------
+function drawAdi() {
+  const c = $('adi'), g = c.getContext('2d'), w = c.width, h = c.height, cx = w / 2, cy = h / 2, k = h / 60;
+  g.save();
+  g.clearRect(0, 0, w, h);
+  g.beginPath(); g.arc(cx, cy, w / 2 - 1, 0, Math.PI * 2); g.clip();
+  g.translate(cx, cy); g.rotate(-V.roll * Math.PI / 180);
+  const y = V.pitch * k;
+  g.fillStyle = '#3a8dde'; g.fillRect(-w, y - 3 * h, 2 * w, 3 * h);
+  g.fillStyle = '#8b5a2b'; g.fillRect(-w, y, 2 * w, 3 * h);
+  g.strokeStyle = '#fff'; g.lineWidth = 2;
+  g.beginPath(); g.moveTo(-w, y); g.lineTo(w, y); g.stroke();
+  for (const dg of [-20, -10, 10, 20]) {
+    const ly = y - dg * k, half = dg % 20 ? w * 0.12 : w * 0.2;
+    g.beginPath(); g.moveTo(-half, ly); g.lineTo(half, ly); g.stroke();
+  }
+  g.restore();
+  g.strokeStyle = '#ffd600'; g.lineWidth = 5;
+  g.beginPath(); g.moveTo(w * 0.18, cy); g.lineTo(w * 0.4, cy); g.moveTo(w * 0.6, cy); g.lineTo(w * 0.82, cy); g.stroke();
+  g.strokeStyle = '#fff'; g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, w / 2 - 1, 0, Math.PI * 2); g.stroke();
+}
+
+// ---------------- map ----------------
+let map = null, vMarker = null, pMarker = null, track = null, centered = false;
+if (window.L) {
+  map = L.map('map', { zoomControl: true, attributionControl: false }).setView([31.5, 34.9], 8);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+  track = L.polyline([], { color: '#ff00ff', weight: 3 }).addTo(map);
+  pMarker = L.circleMarker([0, 0], { radius: 7, color: '#fff', weight: 2, fillColor: '#2979ff', fillOpacity: 1 });
+  vMarker = L.marker([0, 0], { icon: L.divIcon({ className: '', iconSize: [34, 34], iconAnchor: [17, 17],
+    html: '<svg class="vehicle-icon" id="vIcon" viewBox="-20 -20 40 40"><path d="M0,-17 L12,13 L0,6 L-12,13Z" fill="#ff3d00" stroke="#fff" stroke-width="2"/></svg>' }) });
+} else {
+  $('map').innerHTML = '<div class="small" style="padding:10px">המפה לא נטענה (אין אינטרנט)</div>';
+}
+function updateMap() {
+  if (!map) return;
+  let target = null;
+  if (V.lat || V.lon) {
+    const ll = [V.lat, V.lon];
+    if (!map.hasLayer(vMarker)) vMarker.addTo(map);
+    vMarker.setLatLng(ll);
+    const icon = document.getElementById('vIcon');
+    if (icon) icon.style.transform = `rotate(${V.hdg}deg)`;
+    const pts = track.getLatLngs(), last = pts[pts.length - 1];
+    if (!last || Math.abs(last.lat - V.lat) > 5e-6 || Math.abs(last.lng - V.lon) > 5e-6) {
+      track.addLatLng(ll);
+      if (pts.length > 3000) track.setLatLngs(pts.slice(-3000));
+    }
+    target = ll;
+  }
+  if (phone && phone.hasFix) {
+    if (!map.hasLayer(pMarker)) pMarker.addTo(map);
+    pMarker.setLatLng([phone.lat, phone.lon]);
+    target = target || [phone.lat, phone.lon];
+  }
+  if (target && ($('follow').checked || !centered)) {
+    if (!centered) map.setView(target, 18); else map.panTo(target, { animate: false });
+    centered = true;
+  }
+}
+
+// ---------------- UI refresh ----------------
+const fmt = (x, n = 1) => Number(x).toFixed(n);
+function chip(id, text, cls) { const e = $(id); e.textContent = text; e.className = 'chip ' + (cls || ''); }
+let lastModeKey = '';
+function refresh() {
+  const now = performance.now();
+  const linkOk = now - lastRx < 2000;
+  const fcAlive = V.hb && now - V.hb < 3000;
+  chip('cLink', linkOk ? `LINK ${rtt}ms ${rxKbps}kbps` : 'NO LINK', linkOk ? 'ok' : 'bad');
+  chip('cFc', fcAlive ? modeName() : 'NO FC', fcAlive ? '' : (phone && !phone.fcConnected ? 'dim' : 'bad'));
+  chip('cArm', fcAlive ? (V.armed ? 'ARMED' : 'DISARMED') : '', V.armed ? 'bad' : 'ok');
+  chip('cBat', fcAlive ? `BAT ${fmt(V.batV)}V${V.batPct >= 0 ? ' ' + V.batPct + '%' : ''}` : '', V.batPct >= 0 && V.batPct <= 20 ? 'bad' : '');
+  chip('cGps', fcAlive ? `GPS ${['NO', 'NO', '2D', '3D', 'DGPS', 'RTK F', 'RTK'][V.fix] || '?'} ×${V.sats}` : '', V.fix >= 3 ? 'ok' : 'warn');
+  if (phone && now - phoneAt < 3000) {
+    chip('cPhone', `PHONE ${phone.battery}% ${fmt(phone.tempC, 0)}°C`, phone.tempC > 45 || phone.thermal >= 3 ? 'bad' : '');
+    chip('cVid', `VID ${video.fps}fps`, video.fps > 5 ? '' : 'warn');
+    $('phoneInfo').innerHTML =
+      `GPS: ${phone.hasFix ? `${fmt(phone.lat, 6)}, ${fmt(phone.lon, 6)} ±${fmt(phone.accuracy, 0)}m · ${fmt(phone.speed * 3.6)} קמ"ש` : 'מחפש לוויינים…'}<br>` +
+      `בקר טיסה: ${phone.fcConnected ? '<span class="ok">מחובר</span>' : '<span class="dim">לא מחובר</span>'}<br>` +
+      `וידאו: ${phone.videoOn ? `${phone.videoW}x${phone.videoH} · נשלח ${fmt(phone.fps, 0)}fps · ${phone.kbps}kbps` : 'כבוי'}<br>` +
+      `סוללה ${phone.battery}% · ${fmt(phone.tempC)}°C${phone.thermal >= 2 ? ' · <span class="bad">התחממות!</span>' : ''}<br>` +
+      `כתובת: ${info.remote}`;
+  } else { chip('cPhone', ''); chip('cVid', ''); }
+
+  $('nAlt').textContent = fcAlive ? fmt(V.alt) + ' m' : '–';
+  $('nGs').textContent = fcAlive ? fmt(V.gs) + ' m/s' : '–';
+  $('nVs').textContent = fcAlive ? (V.vs >= 0 ? '+' : '') + fmt(V.vs) + ' m/s' : '–';
+  $('nHdg').textContent = fcAlive ? String(Math.round(V.hdg)).padStart(3, '0') + '°' : '–';
+  $('nThr').textContent = fcAlive ? V.thr + '%' : '–';
+  $('nBat').textContent = fcAlive ? fmt(V.batV) + ' V' : '–';
+
+  const arm = $('arm');
+  arm.textContent = V.armed ? 'DISARM' : 'ARM'; arm.classList.toggle('armed', V.armed);
+  for (const id of ['arm', 'mode', 'rtl', 'hold']) $(id).disabled = !fcAlive;
+  $('hold').textContent = vclass() === 'rover' ? 'HOLD – עצור' : 'LAND – נחת';
+  const modeKey = V.ap + ':' + V.type + ':' + V.custom;
+  if (modeKey !== lastModeKey) {
+    lastModeKey = modeKey;
+    const sel = $('mode'), cur = modeName();
+    sel.innerHTML = '';
+    for (const m of modeList()) { const o = document.createElement('option'); o.value = o.textContent = m.name; sel.appendChild(o); }
+    if (![...sel.options].some(o => o.value === cur)) { const o = document.createElement('option'); o.value = o.textContent = cur; sel.prepend(o); }
+    sel.value = cur;
+  }
+
+  const msgBox = $('msgs');
+  msgBox.innerHTML = '';
+  for (const m of messages.filter(m => now - m.t < 20000)) {
+    const div = document.createElement('div');
+    div.textContent = m.text;
+    div.className = m.sev <= 3 ? 'bad' : m.sev === 4 ? 'warn' : '';
+    msgBox.appendChild(div);
+  }
+
+  const w = $('waiting');
+  if (!linkOk) {
+    w.style.display = 'flex';
+    w.innerHTML = `<b>ממתין לטלפון הרובוט…</b><div>באפליקציה בטלפון, במצב רובוט, הזן כתובת תחנת קרקע:</div>` +
+      `<div style="font-size:20px;color:#fff;direction:ltr">${(info.ips || []).join('  /  ') || '…'}</div><div>פורט ${info.udpPort}</div>`;
+  } else if (video.error || !video.frames) {
+    w.style.display = 'flex';
+    w.innerHTML = `<b>${video.error || (phone && !phone.videoOn ? 'הווידאו כבוי בטלפון' : 'ממתין לווידאו…')}</b>`;
+  } else w.style.display = 'none';
+
+  drawAdi();
+  updateMap();
+}
+
+// ---------------- timers ----------------
+let lastBytes = 0, lastFrames = 0;
+setInterval(() => {
+  rxKbps = Math.round((rxBytes - lastBytes) * 8 / 1000); lastBytes = rxBytes;
+  video.fps = video.frames - lastFrames; lastFrames = video.frames;
+  if (performance.now() - lastRx < 3000) {
+    const ts = new DataView(new ArrayBuffer(8)); ts.setBigInt64(0, BigInt(Date.now()));
+    send(T.PING, new Uint8Array(ts.buffer));
+    sendMav(gcsHeartbeat());
+    const now = performance.now();
+    if (V.sys >= 0 && now - lastAtt > 3000 && now - lastStreamReq > 5000) requestStreams();
+  }
+}, 1000);
+setInterval(refresh, 100);
+window.addEventListener('resize', () => { if (map) map.invalidateSize(); });
+connect();
+</script>
+</body>
+</html>
