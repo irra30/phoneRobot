@@ -2,6 +2,7 @@ package com.robolink.air
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Rect
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -17,7 +18,21 @@ import android.os.HandlerThread
 import android.util.Range
 import android.view.Surface
 
-/** Back camera -> hardware H.264 encoder -> onFrame(access unit, isKeyframe). */
+/** A camera the ground station can switch to. facing: 0 front, 1 back, 2 external. */
+data class CamInfo(
+    val id: String,
+    val facing: Int,
+    val orientation: Int,
+    val zoomMin: Float,
+    val zoomMax: Float,
+    val focalMm: Float,
+    val hasFlash: Boolean,
+)
+
+/**
+ * Camera -> hardware H.264 encoder -> onFrame(access unit, isKeyframe).
+ * The encoder keeps running while the camera is switched, so the stream never restarts.
+ */
 class VideoStreamer(
     private val ctx: Context,
     val width: Int,
@@ -30,17 +45,47 @@ class VideoStreamer(
 ) {
     private val thread = HandlerThread("video-enc").apply { start() }
     private val handler = Handler(thread.looper)
+    private val cm = ctx.getSystemService(CameraManager::class.java)
     private var codec: MediaCodec? = null
     private var surface: Surface? = null
     private var camera: CameraDevice? = null
     private var session: CameraCaptureSession? = null
+    private var request: CaptureRequest.Builder? = null
+    private var chars: CameraCharacteristics? = null
     private var config: ByteArray? = null
     @Volatile var running = false; private set
+
+    val cameras: List<CamInfo> = listCameras()
+    @Volatile var cameraId: String = cameras.firstOrNull { it.facing == CameraCharacteristics.LENS_FACING_BACK }?.id
+        ?: cameras.firstOrNull()?.id ?: "0"
+        private set
+    @Volatile var zoom = 1f; private set
+    @Volatile var torch = false; private set
+
+    private fun listCameras(): List<CamInfo> = try {
+        cm.cameraIdList.mapNotNull { id ->
+            val c = cm.getCameraCharacteristics(id)
+            val facing = c.get(CameraCharacteristics.LENS_FACING) ?: return@mapNotNull null
+            val range = if (Build.VERSION.SDK_INT >= 30) c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) else null
+            val maxDigital = c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+            CamInfo(
+                id = id,
+                facing = facing,
+                orientation = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0,
+                zoomMin = range?.lower ?: 1f,
+                zoomMax = range?.upper ?: maxDigital,
+                focalMm = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() ?: 0f,
+                hasFlash = c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true,
+            )
+        }
+    } catch (_: Exception) { emptyList() }
+
+    private fun info() = cameras.firstOrNull { it.id == cameraId }
 
     fun start() = handler.post {
         try {
             startCodec()
-            openCamera()
+            openCamera(cameraId)
             running = true
         } catch (e: Exception) {
             onError("וידאו: ${e.message}")
@@ -114,48 +159,52 @@ class VideoStreamer(
     }
 
     @SuppressLint("MissingPermission")
-    private fun openCamera() {
-        val cm = ctx.getSystemService(CameraManager::class.java)
-        val id = cm.cameraIdList.firstOrNull {
-            cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-        } ?: cm.cameraIdList.first()
-        val chars = cm.getCameraCharacteristics(id)
+    private fun openCamera(id: String) {
+        val c = cm.getCameraCharacteristics(id)
+        chars = c
         cm.openCamera(id, object : CameraDevice.StateCallback() {
             override fun onOpened(cam: CameraDevice) {
+                if (id != cameraId) { cam.close(); return } // switched again meanwhile
                 camera = cam
-                createSession(cam, chars)
+                createSession(cam, c)
             }
             override fun onDisconnected(cam: CameraDevice) {
-                cam.close(); camera = null
+                cam.close()
+                if (camera == cam) camera = null
                 onError("המצלמה נותקה (אפליקציה אחרת?)")
             }
             override fun onError(cam: CameraDevice, error: Int) {
-                cam.close(); camera = null
+                cam.close()
+                if (camera == cam) camera = null
                 onError("שגיאת מצלמה $error")
             }
         }, handler)
     }
 
-    private fun createSession(cam: CameraDevice, chars: CameraCharacteristics) {
+    private fun createSession(cam: CameraDevice, c: CameraCharacteristics) {
         val s = surface ?: return
         @Suppress("DEPRECATION")
         cam.createCaptureSession(listOf(s), object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(sess: CameraCaptureSession) {
+                if (camera != cam) { sess.close(); return }
                 session = sess
                 try {
                     val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                         addTarget(s)
                         set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-                        val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                        val ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                         (ranges?.firstOrNull { it.lower == fps && it.upper == fps }
                             ?: ranges?.filter { it.upper == fps }?.maxByOrNull { it.lower })
                             ?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(it.lower, it.upper)) }
-                        val stabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+                        val stabModes = c.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
                         if (stabilization && stabModes?.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true) {
                             set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
                         }
                     }
+                    request = req
+                    applyControls(req, c)
                     sess.setRepeatingRequest(req.build(), null, handler)
+                    requestKeyframeNow()
                 } catch (e: Exception) {
                     onError("מצלמה: ${e.message}")
                 }
@@ -166,21 +215,78 @@ class VideoStreamer(
         }, handler)
     }
 
-    fun requestKeyframe() = handler.post {
+    private fun applyControls(b: CaptureRequest.Builder, c: CameraCharacteristics) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
+        } else {
+            val a = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            if (a != null) {
+                val z = zoom.coerceAtLeast(1f)
+                val w = (a.width() / z).toInt()
+                val h = (a.height() / z).toInt()
+                b.set(CaptureRequest.SCALER_CROP_REGION,
+                    Rect((a.width() - w) / 2, (a.height() - h) / 2, (a.width() + w) / 2, (a.height() + h) / 2))
+            }
+        }
+        b.set(CaptureRequest.FLASH_MODE,
+            if (torch) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
+    }
+
+    private fun refresh() {
+        val b = request ?: return
+        val s = session ?: return
+        val c = chars ?: return
+        try {
+            applyControls(b, c)
+            s.setRepeatingRequest(b.build(), null, handler)
+        } catch (e: Exception) {
+            onError("מצלמה: ${e.message}")
+        }
+    }
+
+    private fun closeCamera() {
+        try { session?.close() } catch (_: Exception) {}
+        try { camera?.close() } catch (_: Exception) {}
+        session = null; camera = null; request = null
+    }
+
+    fun switchCamera(id: String) = handler.post {
+        val inf = cameras.firstOrNull { it.id == id } ?: return@post
+        if (id == cameraId && camera != null) return@post
+        closeCamera()
+        cameraId = id
+        zoom = 1f.coerceIn(inf.zoomMin, inf.zoomMax)
+        torch = false
+        try { openCamera(id) } catch (e: Exception) { onError("החלפת מצלמה: ${e.message}") }
+    }
+
+    fun setZoom(z: Float) = handler.post {
+        val inf = info() ?: return@post
+        zoom = z.coerceIn(inf.zoomMin, inf.zoomMax)
+        refresh()
+    }
+
+    fun setTorch(on: Boolean) = handler.post {
+        torch = on && info()?.hasFlash == true
+        refresh()
+    }
+
+    private fun requestKeyframeNow() {
         try {
             codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
         } catch (_: Exception) {}
     }
 
+    fun requestKeyframe() = handler.post { requestKeyframeNow() }
+
     fun stop() {
         handler.post {
             running = false
-            try { session?.close() } catch (_: Exception) {}
-            try { camera?.close() } catch (_: Exception) {}
+            closeCamera()
             try { codec?.stop() } catch (_: Exception) {}
             try { codec?.release() } catch (_: Exception) {}
             surface?.release()
-            session = null; camera = null; codec = null; surface = null
+            codec = null; surface = null
         }
         thread.quitSafely()
     }
