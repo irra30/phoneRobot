@@ -6,21 +6,24 @@ import java.net.DatagramSocket
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 /**
- * A UDP socket with a receive thread and a bounded send queue (old packets are dropped
- * instead of building latency when the network is slow).
- * learnRemote = true: reply to whoever last sent us a packet (ground side).
+ * The robot phone's UDP socket: a receive thread and a send thread with two queues.
+ * Everything except video (MAVLink, status, camera info…) goes out first, so a burst of
+ * video can never delay or push out flight-controller traffic. When the video queue is full,
+ * video is dropped instead of building latency.
+ * With [auth], every packet is signed and only correctly signed packets are accepted.
  */
 class UdpLink(
     bindPort: Int,
-    private val learnRemote: Boolean,
+    private val auth: LinkAuth?,
     private val onPacket: (type: Int, body: ByteBuffer) -> Unit,
 ) {
+    companion object { const val VIDEO_QUEUE = 400 }
+
     private val socket = DatagramSocket(null).apply {
         reuseAddress = true
         bind(InetSocketAddress(bindPort))
@@ -31,15 +34,21 @@ class UdpLink(
     @Volatile var lastRxMs = 0L; private set
     val rxBytes = AtomicLong()
     val txBytes = AtomicLong()
+    /** Packets dropped because their signature was wrong or missing (or signed while we have no key). */
+    val rejected = AtomicLong()
     @Volatile private var running = true
 
-    private val sender = ThreadPoolExecutor(
-        1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(1500),
-        { r -> Thread(r, "udp-tx").apply { isDaemon = true } },
-        ThreadPoolExecutor.DiscardPolicy(),
-    )
+    private val urgent = ArrayBlockingQueue<ByteArray>(512)
+    private val video = ArrayBlockingQueue<ByteArray>(VIDEO_QUEUE)
+    private val pending = Semaphore(0)
 
-    init { thread(name = "udp-rx", isDaemon = true) { rxLoop() } }
+    init {
+        thread(name = "udp-rx", isDaemon = true) { rxLoop() }
+        thread(name = "udp-tx", isDaemon = true, priority = Thread.MAX_PRIORITY) { txLoop() }
+    }
+
+    /** Video chunks waiting to be sent. */
+    val videoBacklog get() = video.size
 
     private fun rxLoop() {
         val buf = ByteArray(65536)
@@ -48,11 +57,15 @@ class UdpLink(
             try {
                 pkt.setLength(buf.size)
                 socket.receive(pkt)
-                val len = pkt.length
-                if (len < 2 || buf[0] != Pkt.MAGIC) continue
-                if (learnRemote) {
-                    val sa = pkt.socketAddress as InetSocketAddress
-                    if (remote != sa) remote = sa
+                var len = pkt.length
+                if (len < 2) continue
+                val a = auth
+                if (a != null) {
+                    if (!a.verify(buf, len, LinkAuth.DIR_GROUND)) { rejected.incrementAndGet(); continue }
+                    len -= LinkAuth.TRAILER
+                } else if (buf[0] != Pkt.MAGIC) {
+                    if (buf[0] == LinkAuth.SIGNED_MAGIC) rejected.incrementAndGet()
+                    continue
                 }
                 lastRxMs = SystemClock.elapsedRealtime()
                 rxBytes.addAndGet(len.toLong())
@@ -65,30 +78,40 @@ class UdpLink(
         }
     }
 
+    private fun txLoop() {
+        while (running) {
+            try { pending.acquire() } catch (_: InterruptedException) { break }
+            val p = urgent.poll() ?: video.poll() ?: continue
+            val r = remote ?: continue
+            val out = auth?.sign(p, LinkAuth.DIR_AIR) ?: p
+            try {
+                socket.send(DatagramPacket(out, out.size, r))
+                txBytes.addAndGet(out.size.toLong())
+            } catch (_: Exception) {}
+        }
+    }
+
     fun send(type: Int, body: ByteArray) {
         val pkt = ByteArray(body.size + 2)
         pkt[0] = Pkt.MAGIC
         pkt[1] = type.toByte()
         System.arraycopy(body, 0, pkt, 2, body.size)
-        sendRaw(pkt)
+        enqueue(pkt, urgent)
     }
 
-    fun sendRaw(pkt: ByteArray) {
-        val r = remote ?: return
-        if (!running) return
-        try {
-            sender.execute {
-                try {
-                    socket.send(DatagramPacket(pkt, pkt.size, r))
-                    txBytes.addAndGet(pkt.size.toLong())
-                } catch (_: Exception) {}
-            }
-        } catch (_: Exception) {}
+    /** A complete video datagram [MAGIC][VIDEO][chunk]; returns false if it was dropped. */
+    fun sendVideo(pkt: ByteArray): Boolean = enqueue(pkt, video)
+
+    private fun enqueue(pkt: ByteArray, q: ArrayBlockingQueue<ByteArray>): Boolean {
+        if (!running || remote == null) return false
+        if (!q.offer(pkt)) return false
+        pending.release()
+        return true
     }
 
     fun close() {
         running = false
-        sender.shutdownNow()
+        pending.release()
         socket.close()
     }
 }

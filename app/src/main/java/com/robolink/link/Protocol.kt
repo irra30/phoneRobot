@@ -4,7 +4,8 @@ import java.nio.ByteBuffer
 
 /**
  * App-level UDP protocol between the robot phone (air) and the ground station.
- * Every datagram: [MAGIC][type][body...]
+ * Every datagram: [MAGIC][type][body...]  (with a link key: see LinkAuth for the signed form)
+ * Bodies are big-endian. Changes must stay append-only: readers skip bytes they don't know.
  */
 object Pkt {
     const val MAGIC: Byte = 0x52
@@ -12,12 +13,18 @@ object Pkt {
     const val VIDEO = 2      // H.264 chunk, air -> ground: frameId(i32) idx(u16) count(u16) flags(u8) data
     const val STATUS = 3     // PhoneStatus, air -> ground, 1 Hz
     const val PING = 4       // ground -> air, timestamp(i64)
-    const val PONG = 5       // air -> ground, echoed timestamp
+    const val PONG = 5       // air -> ground, echoed timestamp(i64), then phone clock(i64, µs, elapsedRealtime)
     const val KEYFRAME = 6   // ground -> air, request an I-frame
     const val CAMERA_CMD = 7 // ground -> air: op(u8) 1=select camera [len(u8) id], 2=zoom [f32], 3=torch [u8]
-    const val CAMERA_INFO = 8 // air -> ground: current id, zoom, torch, camera list, then aiOn(u8) aiState(u8) aiMs(u16)
+    // air -> ground: current id, zoom, torch, camera list, then aiOn(u8) aiState(u8: 0 loading, 1 CPU, 2 failed, 3 GPU) aiMs(u16),
+    // then video: bitrateKbps(u32) height(u16) fps(u8) recording(u8) recSeconds(u32)
+    const val CAMERA_INFO = 8
     const val DETECTIONS = 9  // air -> ground: w(u16) h(u16) ms(u16) count(u8) then x y w h (f32, 0..1) score(u8 %) label(len u8 + utf8)
     const val AI_CMD = 10     // ground -> air: enable(u8)
+    // ground -> air: op(u8) 1=bitrate [kbps u32], 2=resolution [height u16, fps u8] (restarts the encoder),
+    // 3=record on the phone [on u8, rotation u16]
+    const val VIDEO_CMD = 11
+    const val FRAME_TS = 12   // air -> ground: frameId(i32) captureTime(i64, µs, phone elapsedRealtime) for latency
     const val VIDEO_CHUNK = 1180
 }
 

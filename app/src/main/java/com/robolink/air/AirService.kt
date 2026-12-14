@@ -24,6 +24,7 @@ import com.robolink.BuildConfig
 import com.robolink.MainActivity
 import com.robolink.Prefs
 import com.robolink.R
+import com.robolink.link.LinkAuth
 import com.robolink.link.PhoneStatus
 import com.robolink.link.Pkt
 import com.robolink.link.UdpLink
@@ -50,6 +51,9 @@ data class AirStatus(
     val gpsText: String = "",
     val battery: Int = -1,
     val tempC: Float = 0f,
+    val authOn: Boolean = false,
+    val authRejected: Long = 0,
+    val recText: String = "",
     val error: String = "",
 )
 
@@ -88,6 +92,9 @@ class AirService : Service() {
     private var fps = 0f
     private var frameId = 0
     private var lastKeyReq = 0L
+    private val recLock = Any()
+    @Volatile private var recorder: Recorder? = null
+    @Volatile private var restarting = false
 
     override fun onBind(intent: Intent?) = null
 
@@ -105,7 +112,8 @@ class AirService : Service() {
         val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
         wifiLock = wm.createWifiLock(mode, "robolink:air").apply { acquire() }
 
-        link = UdpLink(0, learnRemote = false, ::onGroundPacket)
+        val key = prefs.linkKey.trim()
+        link = UdpLink(0, if (key.isNotEmpty()) LinkAuth(key) else null, ::onGroundPacket)
         resolveGround()
 
         fc = FcSerial(this, prefs.baud,
@@ -143,11 +151,11 @@ class AirService : Service() {
         ServiceCompat.startForeground(this, 1, n, types)
     }
 
-    private fun startVideo() {
+    private fun startVideo(bitrateBps: Int = prefs.bitrateKbps * 1000, camera: String? = null) {
         val h = prefs.videoHeight
         val w = when (h) { 1080 -> 1920; 480 -> 640; else -> 1280 }
-        video = VideoStreamer(this, w, h, prefs.fps, prefs.bitrateKbps * 1000, prefs.stabilization,
-            onFrame = ::sendVideo,
+        video = VideoStreamer(this, w, h, prefs.fps, bitrateBps, prefs.stabilization, camera,
+            onFrame = ::onVideoFrame,
             onError = { error = it },
         ).also {
             it.analyzer = detector?.let { d -> d::process }
@@ -155,12 +163,57 @@ class AirService : Service() {
         }
     }
 
+    /** New resolution / frame rate: the encoder has to be rebuilt (the camera stays the same). */
+    private fun restartVideo(height: Int, fps: Int) {
+        if (restarting) return
+        val old = video ?: return
+        restarting = true
+        prefs.videoHeight = height
+        prefs.fps = fps
+        stopRecording()
+        val cam = old.cameraId
+        val br = old.bitrate
+        video = null
+        old.stop()
+        // give the old session time to release the camera
+        main.postDelayed({ startVideo(br, cam); restarting = false }, 800)
+    }
+
+    private fun startRecording(rotation: Int) {
+        val v = video ?: return
+        val fmt = v.outputFormat ?: run { error = "הקלטה: המקודד עוד לא מוכן"; return }
+        synchronized(recLock) {
+            if (recorder != null) return
+            recorder = try { Recorder(this, fmt, rotation) } catch (e: Exception) { error = "הקלטה נכשלה: ${e.message}"; null }
+        }
+        v.requestKeyframe()
+    }
+
+    private fun stopRecording() {
+        synchronized(recLock) { recorder?.stop(); recorder = null }
+    }
+
+    private fun onVideoFrame(data: ByteArray, key: Boolean, ptsUs: Long) {
+        synchronized(recLock) {
+            try { recorder?.write(data, key, ptsUs) } catch (e: Exception) {
+                error = "הקלטה נעצרה: ${e.message}"; recorder?.stop(); recorder = null
+            }
+        }
+        sendVideo(data, key, ptsUs)
+    }
+
     /** Split an H.264 access unit into UDP-sized chunks. */
-    private fun sendVideo(data: ByteArray, key: Boolean) {
+    private fun sendVideo(data: ByteArray, key: Boolean, ptsUs: Long) {
         val l = link ?: return
         val id = frameId++
         val chunk = Pkt.VIDEO_CHUNK
         val count = (data.size + chunk - 1) / chunk
+        // Network too slow: drop the whole frame now (a partial frame is useless). The ground sees the
+        // gap, asks for a keyframe and lowers the bitrate.
+        if (l.videoBacklog + count > UdpLink.VIDEO_QUEUE - 8) return
+        if (video?.realtimeClock == true) {
+            l.send(Pkt.FRAME_TS, ByteBuffer.allocate(12).putInt(id).putLong(ptsUs).array())
+        }
         for (i in 0 until count) {
             val off = i * chunk
             val len = minOf(chunk, data.size - off)
@@ -168,7 +221,7 @@ class AirService : Service() {
             b.put(Pkt.MAGIC).put(Pkt.VIDEO.toByte())
             b.putInt(id).putShort(i.toShort()).putShort(count.toShort()).put((if (key) 1 else 0).toByte())
             b.put(data, off, len)
-            l.sendRaw(b.array())
+            l.sendVideo(b.array())
         }
         vidBytes.addAndGet(data.size.toLong())
         vidFrames.incrementAndGet()
@@ -181,7 +234,8 @@ class AirService : Service() {
                 fc?.write(d)
                 fcTx.addAndGet(d.size.toLong())
             }
-            Pkt.PING -> link?.send(Pkt.PONG, ByteBuffer.allocate(8).putLong(b.long).array())
+            Pkt.PING -> link?.send(Pkt.PONG,
+                ByteBuffer.allocate(16).putLong(b.long).putLong(SystemClock.elapsedRealtimeNanos() / 1000).array())
             Pkt.CAMERA_CMD -> {
                 val v = video ?: return
                 when (b.get().toInt()) {
@@ -194,6 +248,22 @@ class AirService : Service() {
             Pkt.AI_CMD -> {
                 detector?.enabled = b.get().toInt() != 0
                 main.postDelayed({ sendCameraInfo() }, 200)
+            }
+            Pkt.VIDEO_CMD -> {
+                when (b.get().toInt()) {
+                    1 -> video?.setBitrate(b.int.coerceIn(200, 12000) * 1000)
+                    2 -> {
+                        val h = b.short.toInt() and 0xffff
+                        val f = b.get().toInt() and 0xff
+                        if (h in listOf(480, 720, 1080) && f in listOf(30, 60)) main.post { restartVideo(h, f) }
+                    }
+                    3 -> {
+                        val on = b.get().toInt() != 0
+                        val rot = if (b.remaining() >= 2) b.short.toInt() else 0
+                        main.post { if (on) startRecording(rot) else stopRecording() }
+                    }
+                }
+                main.postDelayed({ sendCameraInfo() }, 400)
             }
             Pkt.KEYFRAME -> {
                 val now = SystemClock.elapsedRealtime()
@@ -221,6 +291,10 @@ class AirService : Service() {
         val d = detector
         b.put((if (d?.enabled == true) 1 else 0).toByte()).put((d?.state ?: 2).toByte())
             .putShort((d?.lastMs ?: 0).coerceAtMost(65535).toShort())
+        val rec = recorder
+        b.putInt(v.bitrate / 1000).putShort(v.height.toShort()).put(v.fps.toByte())
+            .put((if (rec != null) 1 else 0).toByte())
+            .putInt(rec?.let { ((System.currentTimeMillis() - it.startedAtMs) / 1000).toInt() } ?: 0)
         link?.send(Pkt.CAMERA_INFO, b.array().copyOf(b.position()))
     }
 
@@ -282,9 +356,14 @@ class AirService : Service() {
                 videoOn = v?.running == true,
                 videoText = if (v != null) "${v.width}x${v.height} · ${fps.toInt()} fps · $kbps kbps" else "כבוי",
                 gpsFix = st.hasFix,
-                aiText = detector?.let { d -> if (!d.enabled) "כבוי" else when (d.state) { 0 -> "טוען מודל…"; 1 -> "פעיל · ${d.lastMs}ms לפריים"; else -> "נכשל" } } ?: "",
+                aiText = detector?.let { d -> if (!d.enabled) "כבוי" else when (d.state) {
+                    0 -> "טוען מודל…"; 1 -> "פעיל · ${d.lastMs}ms לפריים (CPU)"; 3 -> "פעיל · ${d.lastMs}ms לפריים (GPU)"; else -> "נכשל" } } ?: "",
                 gpsText = if (p != null) "%.6f, %.6f ±%.0fm".format(p.latitude, p.longitude, p.accuracy) else "מחפש לוויינים…",
                 battery = level, tempC = tempC,
+                authOn = prefs.linkKey.isNotBlank(),
+                authRejected = l?.rejected?.get() ?: 0,
+                recText = recorder?.let { r -> val sec = (System.currentTimeMillis() - r.startedAtMs) / 1000
+                    "מקליט %d:%02d".format(sec / 60, sec % 60) } ?: "",
                 error = error,
             )
             main.postDelayed(this, 1000)
@@ -293,6 +372,7 @@ class AirService : Service() {
 
     override fun onDestroy() {
         main.removeCallbacks(tick)
+        stopRecording()
         video?.stop()
         detector?.close()
         fc?.release()

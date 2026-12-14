@@ -57,6 +57,11 @@
   #aiBtn { background: #2a2f37; width: 100%; margin-top: 8px; }
   #aiBtn.on { background: #6a1b9a; }
   #aiInfo { margin-top: 4px; }
+  #vidBox select { background: #2a2f37; padding: 4px 6px; font-size: 13px; }
+  #recBtn { background: #2a2f37; width: 100%; margin-top: 8px; }
+  #recBtn.on { background: #c62828; }
+  #vInfo { margin-top: 4px; }
+  .fly-target { background: #00e676; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 8px #00e676; }
   #zoomVal { min-width: 44px; text-align: center; font-weight: 700; direction: ltr; }
 </style>
 </head>
@@ -80,7 +85,7 @@
   </div>
   <div id="side">
     <div id="map"></div>
-    <label class="row small"><input type="checkbox" id="follow" checked> Follow vehicle</label>
+    <label class="row small"><input type="checkbox" id="follow" checked> Follow vehicle · in flight, click the map to fly there</label>
     <div class="row">
       <canvas id="adi" width="150" height="150"></canvas>
       <div id="nums">
@@ -103,6 +108,20 @@
     </div>
     <div id="manualInfo" class="small"></div>
     <div id="msgs"></div>
+    <fieldset id="vidBox">
+      <legend>Video</legend>
+      <div class="row small">
+        <label class="row">Quality
+          <select id="vRes"><option value="480/30">480p 30</option><option value="720/30">720p 30</option>
+            <option value="720/60">720p 60</option><option value="1080/30">1080p 30</option></select></label>
+        <label class="row">Bitrate
+          <select id="vBr"><option value="auto">Auto</option><option value="500">0.5 Mbps</option><option value="1000">1 Mbps</option>
+            <option value="2000">2 Mbps</option><option value="3000">3 Mbps</option><option value="4000">4 Mbps</option>
+            <option value="6000">6 Mbps</option><option value="8000">8 Mbps</option></select></label>
+      </div>
+      <button id="recBtn">⏺ Record on the phone</button>
+      <div id="vInfo" class="small"></div>
+    </fieldset>
     <fieldset id="camBox">
       <legend>Camera</legend>
       <div class="camBtns" id="camBtns"><span class="small">Waiting for phone…</span></div>
@@ -131,17 +150,23 @@
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const MAGIC = 0x52, T = { MAV: 1, VIDEO: 2, STATUS: 3, PING: 4, PONG: 5, KEYFRAME: 6, CAMERA_CMD: 7, CAMERA_INFO: 8, DETECTIONS: 9, AI_CMD: 10 };
+const MAGIC = 0x52, T = { MAV: 1, VIDEO: 2, STATUS: 3, PING: 4, PONG: 5, KEYFRAME: 6, CAMERA_CMD: 7, CAMERA_INFO: 8, DETECTIONS: 9, AI_CMD: 10, VIDEO_CMD: 11, FRAME_TS: 12 };
 
 // ---------------- link ----------------
 let ws = null, info = { remote: '', ips: [], udpPort: 5600 };
 let lastRx = 0, rxBytes = 0, rxKbps = 0, rtt = -1;
+let prevSignedNoKey = 0, signedNoKeyAt = 0, prevRejected = 0, rejectedAt = 0;
 
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws`);
   ws.binaryType = 'arraybuffer';
   ws.onmessage = e => {
-    if (typeof e.data === 'string') { info = JSON.parse(e.data); return; }
+    if (typeof e.data === 'string') {
+      info = JSON.parse(e.data);
+      if (info.signedNoKey !== prevSignedNoKey) { prevSignedNoKey = info.signedNoKey; signedNoKeyAt = performance.now(); }
+      if (info.rejected !== prevRejected) { prevRejected = info.rejected; rejectedAt = performance.now(); }
+      return;
+    }
     onPacket(new Uint8Array(e.data));
   };
   ws.onclose = () => setTimeout(connect, 1000);
@@ -161,11 +186,38 @@ function onPacket(p) {
       case T.MAV: mav.feed(body); break;
       case T.VIDEO: video.onChunk(dv, body); break;
       case T.STATUS: phone = decodeStatus(dv); phoneAt = performance.now(); break;
-      case T.PONG: rtt = Date.now() - Number(dv.getBigInt64(0)); break;
+      case T.PONG: onPong(dv); break;
+      case T.FRAME_TS:
+        frameTs.set(dv.getInt32(0), Number(dv.getBigInt64(4)));
+        if (frameTs.size > 300) frameTs.delete(frameTs.keys().next().value);
+        break;
       case T.CAMERA_INFO: cam = decodeCam(dv, body); camAt = performance.now(); break;
       case T.DETECTIONS: dets = decodeDets(dv, body); detsAt = performance.now(); break;
     }
   } catch (e) { console.warn('bad packet', e); }
+}
+
+// ---------------- latency ----------------
+// The phone stamps each frame with its camera capture time (phone clock, µs). The phone clock's offset
+// from ours comes from the ping with the shortest round trip, so latency = shown - captured.
+const frameTs = new Map(), clock = { samples: [], offset: null };
+let latency = 0, latencyAt = 0;
+function onPong(dv) {
+  const t1 = Date.now(), t0 = Number(dv.getBigInt64(0));
+  rtt = t1 - t0;
+  if (dv.byteLength >= 16) {
+    clock.samples.push({ rtt, off: Number(dv.getBigInt64(8)) - (t0 + t1) / 2 * 1000 });
+    if (clock.samples.length > 20) clock.samples.shift();
+    clock.offset = clock.samples.reduce((a, b) => (b.rtt < a.rtt ? b : a)).off;
+  }
+}
+function frameShown(id) {
+  const cap = frameTs.get(id);
+  if (cap === undefined || clock.offset === null) return;
+  const ms = (Date.now() * 1000 + clock.offset - cap) / 1000;
+  if (ms <= 0 || ms > 5000) return;
+  latency = performance.now() - latencyAt > 2000 ? ms : latency * 0.9 + ms * 0.1;
+  latencyAt = performance.now();
 }
 
 // ---------------- phone status ----------------
@@ -208,7 +260,12 @@ function decodeCam(d, body) {
   }
   let ai = null;
   if (o + 4 <= d.byteLength) { ai = { on: d.getUint8(o) !== 0, state: d.getUint8(o + 1), ms: d.getUint16(o + 2) }; o += 4; }
-  return { id, zoom, torch, list, ai };
+  let vid = null;
+  if (o + 12 <= d.byteLength) {
+    vid = { kbps: d.getUint32(o), h: d.getUint16(o + 4), fps: d.getUint8(o + 6), rec: d.getUint8(o + 7) !== 0, recSec: d.getUint32(o + 8) };
+    o += 12;
+  }
+  return { id, zoom, torch, list, ai, vid };
 }
 function camLabel(c, list) {
   const name = { 0: 'Front', 1: 'Back', 2: 'External' }[c.facing] || 'Camera';
@@ -293,6 +350,7 @@ function avcCodec(d) {
 
 const video = {
   partials: new Map(), lastDone: -1, needKey: true, lastKeyReq: 0, decoder: null, frames: 0, fps: 0, error: '',
+  complete: 0, // frames fully received (for loss statistics)
   onChunk(dv, body) {
     const id = dv.getInt32(0), idx = dv.getUint16(4), count = dv.getUint16(6), key = (dv.getUint8(8) & 1) !== 0;
     if (!count || idx >= count) return;
@@ -307,6 +365,7 @@ const video = {
     p.parts[idx] = d; p.got++; p.bytes += d.length;
     if (p.got === count) {
       this.partials.delete(id);
+      this.complete++;
       const gap = this.lastDone >= 0 && id !== this.lastDone + 1;
       this.lastDone = id;
       for (const k of this.partials.keys()) if (k < id) this.partials.delete(k);
@@ -316,7 +375,7 @@ const video = {
       const out = new Uint8Array(p.bytes);
       let o = 0;
       for (const part of p.parts) { out.set(part, o); o += part.length; }
-      this.decode(out, key);
+      this.decode(out, key, id);
     } else if (this.partials.size > 20) {
       for (const k of this.partials.keys()) if (k < id - 10) this.partials.delete(k);
     }
@@ -326,14 +385,14 @@ const video = {
     if (n - this.lastKeyReq > 400) { this.lastKeyReq = n; send(T.KEYFRAME, new Uint8Array(0)); }
   },
   fail(msg) { this.error = msg; try { this.decoder && this.decoder.close(); } catch (_) {} this.decoder = null; this.needKey = true; this.askKey(); },
-  decode(data, key) {
+  decode(data, key, id) {
     if (!('VideoDecoder' in window)) { this.error = 'This browser cannot decode video (WebCodecs). Open in Chrome via http://localhost'; return; }
     if (!this.decoder || this.decoder.state === 'closed') {
       if (!key) { this.askKey(); return; }
       const codec = avcCodec(data);
       if (!codec) return;
       this.decoder = new VideoDecoder({
-        output: f => { this.frames++; drawVideo(f); f.close(); },
+        output: f => { this.frames++; frameShown(f.timestamp); drawVideo(f); f.close(); },
         error: e => this.fail('Decode error: ' + e.message),
       });
       this.decoder.configure({ codec, optimizeForLatency: true });
@@ -341,10 +400,85 @@ const video = {
     }
     if (this.decoder.decodeQueueSize > 8) { this.fail('Decoder falling behind – resetting'); return; }
     try {
-      this.decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: Math.round(performance.now() * 1000), data }));
+      this.decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: id, data }));
     } catch (e) { this.fail(e.message); }
   },
 };
+
+// ---------------- video controls: quality, bitrate (auto), recording ----------------
+const vctl = { mode: localStorage.getItem('vbr') || 'auto', target: 0, good: 0, holdUntil: 0, loss: 0, expected: 0,
+  lastDone: -1, lastComplete: 0, lastSet: 0, hist: [] };
+$('vBr').value = vctl.mode;
+function videoCmd(bytes) { send(T.VIDEO_CMD, new Uint8Array(bytes)); }
+function setBitrate(kbps) {
+  const b = new DataView(new ArrayBuffer(5)); b.setUint8(0, 1); b.setUint32(1, kbps);
+  videoCmd(new Uint8Array(b.buffer)); vctl.target = kbps; vctl.lastSet = performance.now();
+}
+$('vBr').onchange = e => {
+  vctl.mode = e.target.value; localStorage.setItem('vbr', vctl.mode);
+  if (vctl.mode !== 'auto') setBitrate(+vctl.mode);
+};
+$('vRes').onchange = e => {
+  const [h, f] = e.target.value.split('/').map(Number);
+  const b = new DataView(new ArrayBuffer(4)); b.setUint8(0, 2); b.setUint16(1, h); b.setUint8(3, f);
+  videoCmd(new Uint8Array(b.buffer));
+  addMsg(`Video: switching to ${h}p ${f} fps…`, 6);
+};
+$('recBtn').onclick = () => {
+  if (!cam || !cam.vid) return;
+  const b = new DataView(new ArrayBuffer(4)); b.setUint8(0, 3); b.setUint8(1, cam.vid.rec ? 0 : 1); b.setUint16(2, rotation);
+  videoCmd(new Uint8Array(b.buffer));
+};
+const AUTO_MAX = { 480: 1500, 720: 4000, 1080: 8000 };
+// Once a second: frame loss over the last 2 s, and in Auto mode adjust the bitrate
+// (cut 30% on loss, then creep back up while the link is clean).
+// Frames up to the newest complete one that never completed are the lost ones.
+function videoTick() {
+  const done = video.lastDone, got = video.complete - vctl.lastComplete;
+  const exp = vctl.lastDone >= 0 && done >= vctl.lastDone ? done - vctl.lastDone : 0;
+  vctl.lastDone = done; vctl.lastComplete = video.complete;
+  vctl.hist.push([exp, Math.min(got, exp)]);
+  if (vctl.hist.length > 2) vctl.hist.shift();
+  const e2 = vctl.hist.reduce((a, h) => a + h[0], 0), g2 = vctl.hist.reduce((a, h) => a + h[1], 0);
+  vctl.expected = e2;
+  vctl.loss = e2 > 0 ? Math.max(0, 1 - g2 / e2) : 0;
+  if (!cam || !cam.vid || performance.now() - camAt > 5000) return;
+  const now = performance.now();
+  if (vctl.mode !== 'auto') {
+    if (cam.vid.kbps !== +vctl.mode && now - vctl.lastSet > 3000) setBitrate(+vctl.mode);
+    return;
+  }
+  if (e2 < 10) return; // no video flowing: nothing to judge
+  const max = AUTO_MAX[cam.vid.h] || 4000;
+  let br = cam.vid.kbps;
+  if (vctl.loss > 0.03) {
+    vctl.good = 0;
+    if (now > vctl.holdUntil) { br = Math.max(300, br * 0.7); vctl.holdUntil = now + 2000; }
+  } else if (vctl.loss < 0.005) {
+    if (++vctl.good >= 4) { br = Math.min(max, br * 1.1 + 100); vctl.good = 0; }
+  } else vctl.good = 0;
+  if (br > max) br = max;
+  br = Math.round(br / 50) * 50;
+  if (br !== cam.vid.kbps && now - vctl.lastSet > 1500) setBitrate(br);
+}
+function refreshVideoControls() {
+  const ok = cam && cam.vid && performance.now() - camAt < 5000;
+  for (const id of ['vRes', 'vBr', 'recBtn']) $(id).disabled = !ok;
+  if (!ok) {
+    $('vInfo').innerHTML = cam && !cam.vid && performance.now() - camAt < 5000
+      ? '<span class="warn">Update the phone app for video controls</span>' : '';
+    $('recBtn').classList.remove('on');
+    return;
+  }
+  const v = cam.vid, key = v.h + '/' + v.fps;
+  if (document.activeElement !== $('vRes') && [...$('vRes').options].some(o => o.value === key)) $('vRes').value = key;
+  $('recBtn').classList.toggle('on', v.rec);
+  $('recBtn').textContent = v.rec ? `⏹ Stop recording (${Math.floor(v.recSec / 60)}:${String(v.recSec % 60).padStart(2, '0')})` : '⏺ Record on the phone';
+  const lat = performance.now() - latencyAt < 3000 ? `Latency ${Math.round(latency)} ms · ` : '';
+  const loss = vctl.expected ? `loss ${(vctl.loss * 100).toFixed(1)}% · ` : '';
+  $('vInfo').innerHTML = `${lat}${loss}${(v.kbps / 1000).toFixed(1)} Mbps${vctl.mode === 'auto' ? ' (auto)' : ''}` +
+    (v.rec ? '<br>Saved on the phone in Movies/RoboLink' : '');
+}
 
 // ---------------- AI detections ----------------
 let dets = null, detsAt = 0;
@@ -401,7 +535,7 @@ function refreshAi() {
   const counts = {};
   for (const b of fresh) counts[b.label] = (counts[b.label] || 0) + 1;
   const summary = Object.entries(counts).map(([l, n]) => `${labelHe(l)}${n > 1 ? ' ×' + n : ''}`).join(' · ');
-  info.innerHTML = `${summary || 'Nothing detected'}<br><span class="dim">${cam.ai.ms} ms per frame</span>`;
+  info.innerHTML = `${summary || 'Nothing detected'}<br><span class="dim">${cam.ai.ms} ms per frame${cam.ai.state === 3 ? ' · GPU' : ' · CPU'}</span>`;
 }
 
 function drawVideo(f) {
@@ -420,7 +554,7 @@ function drawVideo(f) {
 }
 
 // ---------------- MAVLink ----------------
-const CRC_EXTRA = { 69: 243, 0: 50, 1: 124, 11: 89, 24: 24, 30: 39, 33: 104, 66: 148, 74: 20, 76: 152, 77: 143, 253: 83 };
+const CRC_EXTRA = { 86: 5, 69: 243, 0: 50, 1: 124, 11: 89, 24: 24, 30: 39, 33: 104, 66: 148, 74: 20, 76: 152, 77: 143, 253: 83 };
 function crcAcc(b, crc) {
   let t = (b ^ (crc & 0xff)) & 0xff;
   t = (t ^ (t << 4)) & 0xff;
@@ -474,6 +608,14 @@ function commandLong(cmd, params) {
   for (let k = 0; k < 7; k++) p.setFloat32(k * 4, params[k] || 0, true);
   p.setUint16(28, cmd, true); p.setUint8(30, V.sys); p.setUint8(31, V.comp);
   return mavFrame(76, new Uint8Array(p.buffer));
+}
+// SET_POSITION_TARGET_GLOBAL_INT: go to lat/lon at alt (m above home), position only
+function positionTarget(lat, lon, alt) {
+  const p = new DataView(new ArrayBuffer(53));
+  p.setInt32(4, Math.round(lat * 1e7), true); p.setInt32(8, Math.round(lon * 1e7), true); p.setFloat32(12, alt, true);
+  p.setUint16(48, 0x0DF8, true); // ignore velocity, acceleration, yaw, yaw rate
+  p.setUint8(50, V.sys); p.setUint8(51, V.comp); p.setUint8(52, 6); // MAV_FRAME_GLOBAL_RELATIVE_ALT_INT
+  return mavFrame(86, new Uint8Array(p.buffer));
 }
 function requestStream(sid, rate) {
   const p = new DataView(new ArrayBuffer(6));
@@ -755,8 +897,56 @@ if (window.L) {
 } else {
   $('map').innerHTML = '<div class="small" style="padding:10px">Map not loaded (no internet)</div>';
 }
+// ---------------- fly to a point (GUIDED) ----------------
+let flyTarget = null, flyMarker = null, flyLine = null, flyBusy = false;
+if (map) {
+  flyMarker = L.marker([0, 0], { icon: L.divIcon({ className: 'fly-target', iconSize: [16, 16], iconAnchor: [8, 8] }) });
+  flyLine = L.polyline([], { color: '#00e676', weight: 2, dashArray: '6 6' });
+  map.on('click', e => flyTo(e.latlng));
+}
+function clearFlyTarget() {
+  flyTarget = null;
+  if (map) { flyMarker.remove(); flyLine.remove(); }
+}
+async function flyTo(ll) {
+  const fcAlive = V.hb && performance.now() - V.hb < 3000;
+  if (!fcAlive || flyBusy) return;
+  if (V.ap === 12 || vclass() === 'plane') { addMsg('Fly-to works on ArduPilot copters and rovers only', 4); return; }
+  const copter = vclass() === 'copter';
+  if (!V.armed || (copter && V.alt < 1.5)) { addMsg(copter ? 'Fly-to: take off first' : 'Fly-to: arm first', 4); return; }
+  if (V.fix < 3) { addMsg('Fly-to needs a 3D GPS fix', 4); return; }
+  const dist = map.distance([V.lat, V.lon], ll);
+  if (dist > 1000) { addMsg(`Fly-to: ${Math.round(dist)} m is too far (limit 1000 m)`, 4); return; }
+  const alt = copter ? Math.max(3, Math.round(V.alt)) : 0;
+  const guided = findMode('GUIDED');
+  if (!guided) return;
+  const sw = modeName() !== 'GUIDED';
+  if (!confirm(`${copter ? 'Fly' : 'Drive'} to this point?
+${Math.round(dist)} m away${copter ? `, at ${alt} m altitude` : ''}.` +
+    (sw ? `
+The vehicle will switch to GUIDED (now ${modeName()}).` : ''))) return;
+  flyBusy = true;
+  try {
+    if (sw) {
+      setMode(guided);
+      if (!await waitFor(() => modeName() === 'GUIDED', 3000)) { addMsg('Fly-to aborted: could not switch to GUIDED', 3); return; }
+    }
+    sendMav(positionTarget(ll.lat, ll.lng, alt));
+    flyTarget = ll;
+    flyMarker.setLatLng(ll).addTo(map);
+    flyLine.addTo(map);
+    addMsg(`Going to point: ${Math.round(dist)} m`, 6);
+  } finally { flyBusy = false; }
+}
+
 function updateMap() {
   if (!map) return;
+  if (flyTarget) {
+    const d = V.lat || V.lon ? map.distance([V.lat, V.lon], flyTarget) : Infinity;
+    if (modeName() !== 'GUIDED' || !V.armed) clearFlyTarget();
+    else if (d < 2) { addMsg('Reached the point', 6); clearFlyTarget(); }
+    else flyLine.setLatLngs([[V.lat, V.lon], flyTarget]);
+  }
   let target = null;
   if (V.lat || V.lon) {
     const ll = [V.lat, V.lon];
@@ -797,13 +987,16 @@ function refresh() {
   chip('cGps', fcAlive ? `GPS ${['NO', 'NO', '2D', '3D', 'DGPS', 'RTK F', 'RTK'][V.fix] || '?'} ×${V.sats}` : '', V.fix >= 3 ? 'ok' : 'warn');
   if (phone && now - phoneAt < 3000) {
     chip('cPhone', `PHONE ${phone.battery}% ${fmt(phone.tempC, 0)}°C`, phone.tempC > 45 || phone.thermal >= 3 ? 'bad' : '');
-    chip('cVid', `VID ${video.fps}fps`, video.fps > 5 ? '' : 'warn');
+    const lat = now - latencyAt < 3000 ? ` ${Math.round(latency)}ms` : '';
+    chip('cVid', `VID ${video.fps}fps${lat}`, video.fps > 5 ? (latency > 400 && lat ? 'warn' : '') : 'warn');
     $('phoneInfo').innerHTML =
       `GPS: ${phone.hasFix ? `${fmt(phone.lat, 6)}, ${fmt(phone.lon, 6)} ±${fmt(phone.accuracy, 0)}m · ${fmt(phone.speed * 3.6)} km/h` : 'searching for satellites…'}<br>` +
       `Flight controller: ${phone.fcConnected ? '<span class="ok">connected</span>' : '<span class="dim">not connected</span>'}<br>` +
       `Video: ${phone.videoOn ? `${phone.videoW}x${phone.videoH} · sending ${fmt(phone.fps, 0)}fps · ${phone.kbps}kbps` : 'off'}<br>` +
       `Battery ${phone.battery}% · ${fmt(phone.tempC)}°C${phone.thermal >= 2 ? ' · <span class="bad">overheating!</span>' : ''}<br>` +
       `Address: ${info.remote}<br>` +
+      `Link key: ${info.auth ? '<span class="ok">on</span>' : '<span class="warn">off</span> (start gcs.py with --key)'}<br>` +
+      (info.qgc ? `QGroundControl: ${info.qgcSeen ? '<span class="ok">connected</span>' : 'not running'} (${info.qgc})<br>` : '') +
       `App version: ${phone.appVersion ? '1.' + phone.appVersion : 'old (no number)'}`;
   } else { chip('cPhone', ''); chip('cVid', ''); }
 
@@ -848,7 +1041,13 @@ function refresh() {
   }
 
   const w = $('waiting');
-  if (!linkOk) {
+  if (!linkOk && now - signedNoKeyAt < 3000) {
+    w.style.display = 'flex';
+    w.innerHTML = `<b>The phone uses a link key</b><div>Restart the ground station with the same key: <code>python3 gcs.py --key …</code></div>`;
+  } else if (!linkOk && info.auth && now - rejectedAt < 3000) {
+    w.style.display = 'flex';
+    w.innerHTML = `<b>Packets with a wrong link key are arriving</b><div>The key in the phone app and in gcs.py --key must be the same.</div>`;
+  } else if (!linkOk) {
     w.style.display = 'flex';
     w.innerHTML = `<b>Waiting for the robot phone…</b><div>In the phone app, robot mode, enter the ground station address:</div>` +
       `<div style="font-size:20px;color:#fff;direction:ltr">${(info.ips || []).join('  /  ') || '…'}</div><div>port ${info.udpPort}</div>`;
@@ -858,6 +1057,7 @@ function refresh() {
   } else w.style.display = 'none';
 
   refreshCamera();
+  refreshVideoControls();
   refreshAi();
   drawAdi();
   updateMap();
@@ -868,6 +1068,7 @@ let lastBytes = 0, lastFrames = 0;
 setInterval(() => {
   rxKbps = Math.round((rxBytes - lastBytes) * 8 / 1000); lastBytes = rxBytes;
   video.fps = video.frames - lastFrames; lastFrames = video.frames;
+  videoTick();
   if (performance.now() - lastRx < 3000) {
     const ts = new DataView(new ArrayBuffer(8)); ts.setBigInt64(0, BigInt(Date.now()));
     send(T.PING, new Uint8Array(ts.buffer));

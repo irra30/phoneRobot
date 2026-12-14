@@ -11,6 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Protocol check (phone / gcs.py / index.html agree)
+        run: python3 tools/check_protocol.py
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -40,8 +43,8 @@ jobs:
             echo "::warning::No signing secrets - APK signed with a random key; it will not install over an older build"
           fi
 
-      - name: Build debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+      - name: Unit tests and debug APK
+        run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:

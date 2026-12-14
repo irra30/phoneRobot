@@ -28,12 +28,10 @@ class Prefs(ctx: Context) {
     var stabilization: Boolean
         get() = sp.getBoolean("stab", true)
         set(v) = sp.edit().putBoolean("stab", v).apply()
-    var rotation: Int
-        get() = sp.getInt("rotation", 0)
-        set(v) = sp.edit().putInt("rotation", v).apply()
-    var lastScreen: String
-        get() = sp.getString("last_screen", "home")!!
-        set(v) = sp.edit().putString("last_screen", v).apply()
+    /** Shared passphrase for signing the link (empty = no authentication). Same as gcs.py --key. */
+    var linkKey: String
+        get() = sp.getString("link_key", "")!!
+        set(v) = sp.edit().putString("link_key", v).apply()
 }
 
 /** This phone's IPv4 addresses, e.g. "wlan0: 192.168.1.5" (tun0 = Tailscale/VPN). */

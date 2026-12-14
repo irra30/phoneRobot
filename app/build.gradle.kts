@@ -68,12 +68,11 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     // USB serial to the flight controller (CDC-ACM, FTDI, CP210x, CH34x)
     implementation("com.github.mik3y:usb-serial-for-android:3.8.1")
-    // OpenStreetMap map, no API key needed
-    implementation("org.osmdroid:osmdroid-android:6.1.20")
     // On-device object detection (EfficientDet-Lite0, 80 COCO classes)
     implementation("com.google.mediapipe:tasks-vision:0.10.29")
+
+    testImplementation("junit:junit:4.13.2")
 }

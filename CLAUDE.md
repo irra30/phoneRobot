@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-RoboLink turns an Android phone (target: Google Pixel 6) into a companion computer for an ArduPilot/PX4 vehicle (currently a copter). The phone mounted on the vehicle streams video, phone GPS/status and the flight controller's MAVLink to a ground station. The user writes in Hebrew. Only the Android app's UI strings are Hebrew; everything else (the computer ground station, README, code comments) is English — keep it that way.
+RoboLink turns an Android phone (target: Google Pixel 6) into a companion computer for an ArduPilot/PX4 vehicle (currently a copter). The phone mounted on the vehicle streams video, phone GPS/status and the flight controller's MAVLink to a ground station that runs on a computer (`ground-station/`). The user writes in Hebrew. Only the Android app's UI strings are Hebrew; everything else (the computer ground station, README, code comments) is English — keep it that way.
 
 ## Build and run
 
@@ -24,27 +24,38 @@ Computer ground station (Python 3 stdlib only, no install):
 
 ```bash
 cd ground-station && python3 gcs.py            # UDP 5600 from the phone, page on http://localhost:8080
-python3 gcs.py --udp 5700 --http 8090 --no-browser   # separate instance for testing while the user's own is running
+python3 gcs.py --udp 5700 --http 8090 --no-browser --qgc 127.0.0.1:14551   # test instance next to the user's own
+python3 gcs.py --key "passphrase"              # link key, must match the phone app's
 ```
+
+`gcs.py` also forwards MAVLink to QGroundControl on UDP `127.0.0.1:14550` (`--qgc`, `--no-qgc`); a test instance should use another port so it doesn't feed the user's QGroundControl.
 
 The page must be opened via `localhost`: WebCodecs (video decoding) needs a secure context. Chrome is the target browser.
 
-There are no unit tests or linters. Verification is done by driving the web ground station with a throwaway Python "fake robot" that sends the app's UDP packets (STATUS, MAVLink frames, CAMERA_INFO, DETECTIONS) to the test port and logs what it receives, and by encoding synthetic H.264 in the page with the browser's `VideoEncoder` (`avc: {format: 'annexb'}`) and feeding it through `onPacket`. Android code can only be verified by a successful CI build plus the user testing on the phone.
+Checks (both run in CI before the APK build):
+
+```bash
+python3 tools/check_protocol.py       # packet types, magic bytes and link-key signing agree across Protocol.kt/LinkAuth.kt, gcs.py, index.html
+gradle :app:testDebugUnitTest         # JVM unit tests in app/src/test (CI only: no local toolchain)
+```
+
+The signing test vectors live in `LinkAuthTest.kt`; `check_protocol.py` reads them and checks `gcs.py` produces the same bytes. The web ground station is verified by driving it with a throwaway Python "fake robot" that sends the app's UDP packets (signed when testing a key) to the test port and logs what it receives. For video, the page encodes a clip with the browser's `VideoEncoder` (`avc: {format: 'annexb'}`) and POSTs it to the fake robot, which streams it back as VIDEO chunks with FRAME_TS (exercises reassembly, decoding, loss stats, Auto bitrate and latency). Android code can only be verified by a successful CI build plus the user testing on the phone; to test it in CI without touching `main`, push to a temporary branch.
 
 ## Architecture
 
-One APK, two modes chosen on the home screen (`MainActivity` → `HomeScreen` / `AirScreen` / `GroundScreen`, Jetpack Compose):
-
-- **Air (robot) mode**: `air/AirService` is a foreground service (camera|location|connectedDevice) that owns everything: `FcSerial` (usb-serial-for-android; Pixhawk CDC-ACM or USB-UART adapters), `VideoStreamer` (Camera2 → MediaCodec H.264 surface encoder), `PhoneLocation`, `Detector` (MediaPipe object detection) and a `UdpLink`. It **does not parse MAVLink**: bytes from the FC are forwarded raw to the ground and vice versa. UI reads its state from the `AirService.status` StateFlow.
-- **Ground**: two implementations of the same protocol:
-  - `ground-station/` (the one actually in use): `gcs.py` is a dumb UDP↔WebSocket bridge (it learns the robot's address from incoming packets); all logic is in the single file `index.html` (MAVLink parser/encoder, video reassembly + WebCodecs, Leaflet map, HUD, joystick, camera and AI controls).
-  - Android ground mode (`ground/GroundViewModel`, `ground/VideoReceiver`, `ui/GroundScreen`): has telemetry, video, map and commands but **not** the joystick, camera control or AI overlay added later.
+- **Android app** (robot side only; the phone ground mode was removed): one Compose screen, `ui/AirScreen`. `air/AirService` is a foreground service (camera|location|connectedDevice) that owns everything: `FcSerial` (usb-serial-for-android; Pixhawk CDC-ACM or USB-UART adapters), `VideoStreamer` (Camera2 → MediaCodec H.264 surface encoder), `Recorder` (MediaMuxer MP4 of the same stream, MediaStore Movies/RoboLink), `PhoneLocation`, `Detector` (MediaPipe object detection, GPU delegate with CPU fallback) and a `UdpLink`. It **does not parse MAVLink**: bytes from the FC are forwarded raw to the ground and vice versa. UI reads its state from the `AirService.status` StateFlow.
+- **`UdpLink`** has two send queues: everything except video goes first, and video is dropped (whole frames, in `AirService.sendVideo`) when its queue backs up, so video can never delay MAVLink.
+- **Ground station** (`ground-station/`): `gcs.py` is a UDP↔WebSocket bridge (it learns the robot's address from accepted incoming packets), checks/creates link-key signatures, forwards MAVLink to QGroundControl, and rejects WebSocket connections from other origins. All logic is in the single file `index.html` (MAVLink parser/encoder, video reassembly + WebCodecs, Leaflet map with fly-to, HUD, joystick, takeoff/land, camera, video quality/Auto bitrate/recording, latency, AI overlay).
 
 ### UDP protocol (`link/Protocol.kt`)
 
-Every datagram is `[0x52][type][body]`; the app's own bodies are **big-endian** (Java `ByteBuffer` default / JS `DataView` default), while MAVLink payloads inside are little-endian. The air side sends to the configured ground IP:port (default 5600); the ground replies to the source address. Types: 1 MAV, 2 VIDEO, 3 STATUS, 4 PING, 5 PONG, 6 KEYFRAME, 7 CAMERA_CMD, 8 CAMERA_INFO, 9 DETECTIONS, 10 AI_CMD — byte layouts are documented next to the constants.
+Every datagram is `[0x52][type][body]`; the app's own bodies are **big-endian** (Java `ByteBuffer` default / JS `DataView` default), while MAVLink payloads inside are little-endian. The air side sends to the configured ground IP:port (default 5600); the ground replies to the source address. Types: 1 MAV, 2 VIDEO, 3 STATUS, 4 PING, 5 PONG, 6 KEYFRAME, 7 CAMERA_CMD, 8 CAMERA_INFO, 9 DETECTIONS, 10 AI_CMD, 11 VIDEO_CMD, 12 FRAME_TS — byte layouts are documented next to the constants.
 
-When changing a packet, update every encoder/decoder: `Protocol.kt` / `AirService.kt` (air), `GroundViewModel.kt` (Android ground) and the `decode*` functions in `index.html`. Keep changes **append-only** so an older phone app and a newer ground station still work (e.g. `PhoneStatus.appVersion` and the AI fields at the end of CAMERA_INFO are read only if bytes remain; the web ground station shows an "outdated app" warning when CAMERA_INFO never arrives).
+**Link key** (`link/LinkAuth.kt` = `LinkAuth` in `gcs.py`): with a key set, datagrams become `[0x53][type][body][counter u64][8-byte HMAC-SHA256 tag]`, direction-bound ('A' air→ground, 'G' ground→air), with a 5 s replay window. Signing happens in `UdpLink` (phone) and `gcs.py` (computer); `index.html` always sees plain 0x52 packets. A side without a key drops 0x53 packets and reports it, so a mismatch is visible on both ends.
+
+**Latency**: PONG carries the phone's `elapsedRealtime` (µs) and FRAME_TS the camera capture time of each frame in the same clock (only when the camera's timestamp source is REALTIME); the page estimates the clock offset from the lowest-RTT ping and uses the frame id as the `EncodedVideoChunk` timestamp to match decoded frames.
+
+When changing a packet, update every encoder/decoder: `Protocol.kt` / `AirService.kt` (air), the `decode*` functions and `T` table in `index.html`, and `gcs.py` if it touches framing; then run `tools/check_protocol.py`. Keep changes **append-only** so an older phone app and a newer ground station still work (e.g. `PhoneStatus.appVersion` and the AI fields at the end of CAMERA_INFO are read only if bytes remain; the web ground station shows an "outdated app" warning when CAMERA_INFO never arrives).
 
 ### Video path
 
@@ -54,4 +65,4 @@ The AI path adds a second small YUV `ImageReader` output to the same capture ses
 
 ### MAVLink handling (ground side)
 
-A minimal hand-written parser/encoder exists twice (`mavlink/Mavlink.kt` and in `index.html`). Only message ids listed in `CRC_EXTRA` are CRC-checked and decoded; others are skipped. To use a new message, add its CRC extra and its payload offsets (MAVLink wire order: fields sorted by size) in both places. The ground identifies as sysid 255 / compid 190 (matches ArduPilot `SYSID_MYGCS`), sends a GCS heartbeat at 1 Hz, locks onto the first heartbeat whose autopilot ≠ INVALID and type ≠ GCS, and re-sends `REQUEST_DATA_STREAM` when attitude stops arriving. Commands use `COMMAND_LONG` (400 arm/disarm, 176 `DO_SET_MODE` with custom mode; PX4 uses main/sub mode in param2/param3). The joystick sends `MANUAL_CONTROL` (id 69) at 20 Hz: copter/PX4 x=pitch, y=roll, z=throttle 0..1000 (centre 500), r=yaw; ArduPilot Rover y=steering, z=throttle -1000..1000.
+A minimal hand-written parser/encoder lives only in `index.html`. Only message ids listed in `CRC_EXTRA` are CRC-checked and decoded; others are skipped. To use a new message, add its CRC extra and its payload offsets (MAVLink wire order: fields sorted by size). The ground identifies as sysid 255 / compid 190 (matches ArduPilot `SYSID_MYGCS`), sends a GCS heartbeat at 1 Hz, locks onto the first heartbeat whose autopilot ≠ INVALID and type ≠ GCS, and re-sends `REQUEST_DATA_STREAM` when attitude stops arriving. Commands use `COMMAND_LONG` (400 arm/disarm, 176 `DO_SET_MODE` with custom mode; PX4 uses main/sub mode in param2/param3). The joystick sends `MANUAL_CONTROL` (id 69) at 20 Hz: copter/PX4 x=pitch, y=roll, z=throttle 0..1000 (centre 500), r=yaw; ArduPilot Rover y=steering, z=throttle -1000..1000. Takeoff = GUIDED → arm → `MAV_CMD_NAV_TAKEOFF` (22); fly-to = `SET_POSITION_TARGET_GLOBAL_INT` (86, position-only type mask, relative-alt frame) in GUIDED (ArduPilot only). `findMode()` takes names in order of preference.
