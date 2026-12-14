@@ -172,11 +172,39 @@ class AirService : Service() {
                 fcTx.addAndGet(d.size.toLong())
             }
             Pkt.PING -> link?.send(Pkt.PONG, ByteBuffer.allocate(8).putLong(b.long).array())
+            Pkt.CAMERA_CMD -> {
+                val v = video ?: return
+                when (b.get().toInt()) {
+                    1 -> { val n = b.get().toInt() and 0xff; val a = ByteArray(n); b.get(a); v.switchCamera(String(a)) }
+                    2 -> v.setZoom(b.float)
+                    3 -> v.setTorch(b.get().toInt() != 0)
+                }
+                main.postDelayed({ sendCameraInfo() }, 400)
+            }
             Pkt.KEYFRAME -> {
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastKeyReq > 300) { lastKeyReq = now; video?.requestKeyframe() }
             }
         }
+    }
+
+    private fun ByteBuffer.putStr(s: String): ByteBuffer {
+        val a = s.toByteArray().let { it.copyOf(minOf(it.size, 255)) }
+        return put(a.size.toByte()).put(a)
+    }
+
+    private fun sendCameraInfo() {
+        val v = video ?: return
+        val b = ByteBuffer.allocate(1024)
+        b.putStr(v.cameraId).putFloat(v.zoom).put((if (v.torch) 1 else 0).toByte())
+        val cams = v.cameras.take(16)
+        b.put(cams.size.toByte())
+        for (c in cams) {
+            b.putStr(c.id).put(c.facing.toByte()).putShort(c.orientation.toShort())
+                .putFloat(c.zoomMin).putFloat(c.zoomMax).putFloat(c.focalMm)
+                .put((if (c.hasFlash) 1 else 0).toByte())
+        }
+        link?.send(Pkt.CAMERA_INFO, b.array().copyOf(b.position()))
     }
 
     private fun resolveGround() {
@@ -223,6 +251,7 @@ class AirService : Service() {
                 videoW = v?.width ?: 0, videoH = v?.height ?: 0, fps = fps, kbps = kbps, fcRxBytes = fcRx.get(),
             )
             l?.send(Pkt.STATUS, st.encode())
+            sendCameraInfo()
 
             val groundOk = l != null && SystemClock.elapsedRealtime() - l.lastRxMs < 3000
             status.value = AirStatus(

@@ -48,6 +48,12 @@
   #manualBtn { grid-column: 1 / span 2; background: #37474f; }
   #manualBtn.on { background: #00897b; }
   #manualInfo { direction: ltr; text-align: right; }
+  .camBtns, .zoomQuick { display: flex; gap: 6px; flex-wrap: wrap; }
+  .camBtns button, .zoomQuick button, #torch { background: #2a2f37; padding: 7px 10px; font-size: 13px; }
+  .camBtns button.sel, .zoomQuick button.sel { background: #0277bd; }
+  #torch.on { background: #f9a825; color: #000; }
+  #zoom { flex: 1; accent-color: #4fc3f7; }
+  #zoomVal { min-width: 44px; text-align: center; font-weight: 700; direction: ltr; }
 </style>
 </head>
 <body>
@@ -91,17 +97,25 @@
     </div>
     <div id="manualInfo" class="small"></div>
     <div id="msgs"></div>
+    <fieldset id="camBox">
+      <legend>מצלמה</legend>
+      <div class="camBtns" id="camBtns"><span class="small">ממתין לטלפון…</span></div>
+      <div class="row" style="margin-top:8px"><span class="small">זום</span>
+        <input type="range" id="zoom" min="1" max="1" step="0.05" value="1"><span id="zoomVal">1.0x</span></div>
+      <div class="zoomQuick" id="zoomQuick"></div>
+      <div class="row" style="margin-top:8px">
+        <button id="torch">🔦 פנס</button>
+        <label class="row small">סיבוב
+          <select id="rot" style="background:#2a2f37;padding:4px">
+            <option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option>
+          </select>
+        </label>
+      </div>
+      <div class="small">גלגלת העכבר על הווידאו = זום</div>
+    </fieldset>
     <fieldset>
       <legend>טלפון הרובוט</legend>
       <div id="phoneInfo" class="small">—</div>
-    </fieldset>
-    <fieldset>
-      <legend>הגדרות</legend>
-      <label class="row small">סיבוב וידאו
-        <select id="rot" style="background:#2a2f37;padding:4px">
-          <option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option>
-        </select>
-      </label>
     </fieldset>
   </div>
 </div>
@@ -109,7 +123,7 @@
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const MAGIC = 0x52, T = { MAV: 1, VIDEO: 2, STATUS: 3, PING: 4, PONG: 5, KEYFRAME: 6 };
+const MAGIC = 0x52, T = { MAV: 1, VIDEO: 2, STATUS: 3, PING: 4, PONG: 5, KEYFRAME: 6, CAMERA_CMD: 7, CAMERA_INFO: 8 };
 
 // ---------------- link ----------------
 let ws = null, info = { remote: '', ips: [], udpPort: 5600 };
@@ -140,6 +154,7 @@ function onPacket(p) {
       case T.VIDEO: video.onChunk(dv, body); break;
       case T.STATUS: phone = decodeStatus(dv); phoneAt = performance.now(); break;
       case T.PONG: rtt = Date.now() - Number(dv.getBigInt64(0)); break;
+      case T.CAMERA_INFO: cam = decodeCam(dv, body); camAt = performance.now(); break;
     }
   } catch (e) { console.warn('bad packet', e); }
 }
@@ -158,9 +173,93 @@ function decodeStatus(d) {
 
 // ---------------- video (WebCodecs H.264) ----------------
 const canvas = $('video'), ctx2d = canvas.getContext('2d');
-let rotation = +(localStorage.getItem('rot') || 0);
+// rotation is remembered per camera (front and back are usually mounted differently)
+let rotation = +(localStorage.getItem('rot') || 0), rotCam = '';
 $('rot').value = rotation;
-$('rot').onchange = e => { rotation = +e.target.value; localStorage.setItem('rot', rotation); };
+$('rot').onchange = e => { rotation = +e.target.value; localStorage.setItem('rot_' + rotCam, rotation); localStorage.setItem('rot', rotation); };
+function loadRotation(id) {
+  rotCam = id;
+  rotation = +(localStorage.getItem('rot_' + id) ?? localStorage.getItem('rot') ?? 0);
+  $('rot').value = rotation;
+}
+
+// ---------------- camera control ----------------
+let cam = null, camAt = 0, camKey = '', zoomTouched = 0, zoomSendTimer = null;
+function decodeCam(d, body) {
+  let o = 0;
+  const str = () => { const n = d.getUint8(o++); const t = new TextDecoder().decode(body.subarray(o, o + n)); o += n; return t; };
+  const id = str(), zoom = d.getFloat32(o); o += 4;
+  const torch = d.getUint8(o++) !== 0, count = d.getUint8(o++), list = [];
+  for (let i = 0; i < count; i++) {
+    const cid = str(), facing = d.getUint8(o++), orient = d.getUint16(o); o += 2;
+    const zmin = d.getFloat32(o), zmax = d.getFloat32(o + 4), focal = d.getFloat32(o + 8); o += 12;
+    const flash = d.getUint8(o++) !== 0;
+    list.push({ id: cid, facing, orient, zmin, zmax, focal, flash });
+  }
+  return { id, zoom, torch, list };
+}
+function camLabel(c, list) {
+  const name = { 0: 'קדמית', 1: 'אחורית', 2: 'חיצונית' }[c.facing] || 'מצלמה';
+  const same = list.filter(x => x.facing === c.facing);
+  return same.length > 1 ? `${name} ${c.focal.toFixed(1)}mm` : name;
+}
+function camCmd(bytes) { send(T.CAMERA_CMD, new Uint8Array(bytes)); }
+function selectCamera(id) {
+  const idb = new TextEncoder().encode(id);
+  camCmd([1, idb.length, ...idb]);
+}
+function sendZoom(z) {
+  zoomTouched = performance.now();
+  const b = new DataView(new ArrayBuffer(5)); b.setUint8(0, 2); b.setFloat32(1, z);
+  clearTimeout(zoomSendTimer);
+  zoomSendTimer = setTimeout(() => camCmd(new Uint8Array(b.buffer)), 60);
+  $('zoomVal').textContent = z.toFixed(1) + 'x';
+  $('zoom').value = z;
+}
+$('zoom').oninput = e => sendZoom(+e.target.value);
+$('torch').onclick = () => { if (cam) camCmd([3, cam.torch ? 0 : 1]); };
+$('videoWrap').addEventListener('wheel', e => {
+  if (!cam) return;
+  const c = cam.list.find(x => x.id === cam.id); if (!c) return;
+  e.preventDefault();
+  const cur = +$('zoom').value;
+  sendZoom(Math.min(c.zmax, Math.max(c.zmin, cur * Math.pow(1.0015, -e.deltaY))));
+}, { passive: false });
+
+function refreshCamera() {
+  if (!cam || performance.now() - camAt > 5000) return;
+  const c = cam.list.find(x => x.id === cam.id);
+  const key = cam.id + '|' + cam.list.map(x => x.id).join(',');
+  if (key !== camKey) {
+    camKey = key;
+    loadRotation(cam.id);
+    const box = $('camBtns'); box.innerHTML = '';
+    for (const x of cam.list) {
+      const b = document.createElement('button');
+      b.textContent = camLabel(x, cam.list);
+      b.className = x.id === cam.id ? 'sel' : '';
+      b.onclick = () => selectCamera(x.id);
+      box.appendChild(b);
+    }
+    const q = $('zoomQuick'); q.innerHTML = '';
+    if (c) {
+      $('zoom').min = c.zmin; $('zoom').max = c.zmax;
+      for (const z of [0.5, 0.6, 0.7, 1, 2, 3, 5, 7, 10, 20].filter(z => z >= c.zmin - 0.01 && z <= c.zmax + 0.01)) {
+        const b = document.createElement('button');
+        b.textContent = z + 'x'; b.dataset.z = z;
+        b.onclick = () => sendZoom(Math.max(c.zmin, Math.min(c.zmax, z)));
+        q.appendChild(b);
+      }
+    }
+  }
+  if (performance.now() - zoomTouched > 1500) {
+    $('zoom').value = cam.zoom;
+    $('zoomVal').textContent = cam.zoom.toFixed(1) + 'x';
+  }
+  for (const b of $('zoomQuick').children) b.classList.toggle('sel', Math.abs(+b.dataset.z - +$('zoom').value) < 0.05);
+  $('torch').style.display = c && c.flash ? '' : 'none';
+  $('torch').classList.toggle('on', cam.torch);
+}
 
 function avcCodec(d) {
   for (let i = 0; i + 7 < d.length; i++) {
@@ -626,6 +725,7 @@ function refresh() {
     w.innerHTML = `<b>${video.error || (phone && !phone.videoOn ? 'הווידאו כבוי בטלפון' : 'ממתין לווידאו…')}</b>`;
   } else w.style.display = 'none';
 
+  refreshCamera();
   drawAdi();
   updateMap();
 }

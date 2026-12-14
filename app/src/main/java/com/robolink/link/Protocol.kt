@@ -14,6 +14,8 @@ object Pkt {
     const val PING = 4       // ground -> air, timestamp(i64)
     const val PONG = 5       // air -> ground, echoed timestamp
     const val KEYFRAME = 6   // ground -> air, request an I-frame
+    const val CAMERA_CMD = 7 // ground -> air: op(u8) 1=select camera [len(u8) id], 2=zoom [f32], 3=torch [u8]
+    const val CAMERA_INFO = 8 // air -> ground: current id, zoom, torch, then the camera list
     const val VIDEO_CHUNK = 1180
 }
 
