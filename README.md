@@ -39,6 +39,12 @@ Chrome opens `http://localhost:8080` with video, map, artificial horizon, teleme
 - The page must be opened through `localhost`, because video decoding (WebCodecs) does not work from an IP address. Chrome is recommended.
 - If macOS asks whether Python may accept incoming connections, allow it.
 
+### Takeoff and landing (copter)
+
+- **🛫 Takeoff** climbs to the altitude in the "Takeoff to … m" field (default 5 m, remembered). On ArduPilot it switches to GUIDED, arms, and sends `MAV_CMD_NAV_TAKEOFF`; if any step fails (e.g. a PreArm check) it stops and shows why. It needs a 3D GPS fix. After takeoff the copter hovers in GUIDED.
+- **🛬 Land** switches to LAND and the copter lands where it is (on a rover this button is HOLD).
+- RTL returns home and lands there.
+
 ### Joystick (manual control)
 
 The **🎮 Joystick** button enables manual control. Commands are sent as MAVLink `MANUAL_CONTROL`, 20 times a second.
