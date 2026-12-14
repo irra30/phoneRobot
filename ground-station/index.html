@@ -53,6 +53,9 @@
   .camBtns button.sel, .zoomQuick button.sel { background: #0277bd; }
   #torch.on { background: #f9a825; color: #000; }
   #zoom { flex: 1; accent-color: #4fc3f7; }
+  #aiBtn { background: #2a2f37; width: 100%; margin-top: 8px; }
+  #aiBtn.on { background: #6a1b9a; }
+  #aiInfo { margin-top: 4px; }
   #zoomVal { min-width: 44px; text-align: center; font-weight: 700; direction: ltr; }
 </style>
 </head>
@@ -112,6 +115,8 @@
         </label>
       </div>
       <div class="small">גלגלת העכבר על הווידאו = זום</div>
+      <button id="aiBtn">🤖 זיהוי עצמים: כבוי</button>
+      <div id="aiInfo" class="small"></div>
     </fieldset>
     <fieldset>
       <legend>טלפון הרובוט</legend>
@@ -123,7 +128,7 @@
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const MAGIC = 0x52, T = { MAV: 1, VIDEO: 2, STATUS: 3, PING: 4, PONG: 5, KEYFRAME: 6, CAMERA_CMD: 7, CAMERA_INFO: 8 };
+const MAGIC = 0x52, T = { MAV: 1, VIDEO: 2, STATUS: 3, PING: 4, PONG: 5, KEYFRAME: 6, CAMERA_CMD: 7, CAMERA_INFO: 8, DETECTIONS: 9, AI_CMD: 10 };
 
 // ---------------- link ----------------
 let ws = null, info = { remote: '', ips: [], udpPort: 5600 };
@@ -155,6 +160,7 @@ function onPacket(p) {
       case T.STATUS: phone = decodeStatus(dv); phoneAt = performance.now(); break;
       case T.PONG: rtt = Date.now() - Number(dv.getBigInt64(0)); break;
       case T.CAMERA_INFO: cam = decodeCam(dv, body); camAt = performance.now(); break;
+      case T.DETECTIONS: dets = decodeDets(dv, body); detsAt = performance.now(); break;
     }
   } catch (e) { console.warn('bad packet', e); }
 }
@@ -197,7 +203,9 @@ function decodeCam(d, body) {
     const flash = d.getUint8(o++) !== 0;
     list.push({ id: cid, facing, orient, zmin, zmax, focal, flash });
   }
-  return { id, zoom, torch, list };
+  let ai = null;
+  if (o + 4 <= d.byteLength) { ai = { on: d.getUint8(o) !== 0, state: d.getUint8(o + 1), ms: d.getUint16(o + 2) }; o += 4; }
+  return { id, zoom, torch, list, ai };
 }
 function camLabel(c, list) {
   const name = { 0: 'קדמית', 1: 'אחורית', 2: 'חיצונית' }[c.facing] || 'מצלמה';
@@ -335,6 +343,70 @@ const video = {
   },
 };
 
+// ---------------- AI detections ----------------
+let dets = null, detsAt = 0;
+const LABELS_HE = { person: 'אדם', bicycle: 'אופניים', car: 'רכב', motorcycle: 'אופנוע', airplane: 'מטוס', bus: 'אוטובוס',
+  train: 'רכבת', truck: 'משאית', boat: 'סירה', 'traffic light': 'רמזור', 'stop sign': 'תמרור עצור', bench: 'ספסל',
+  bird: 'ציפור', cat: 'חתול', dog: 'כלב', horse: 'סוס', sheep: 'כבשה', cow: 'פרה', backpack: 'תיק', umbrella: 'מטריה',
+  handbag: 'תיק יד', suitcase: 'מזוודה', 'sports ball': 'כדור', bottle: 'בקבוק', cup: 'כוס', chair: 'כיסא', couch: 'ספה',
+  'potted plant': 'עציץ', bed: 'מיטה', 'dining table': 'שולחן', tv: 'טלוויזיה', laptop: 'מחשב נייד', 'cell phone': 'טלפון',
+  keyboard: 'מקלדת', mouse: 'עכבר', book: 'ספר', clock: 'שעון', 'fire hydrant': 'ברז כיבוי', kite: 'עפיפון' };
+const labelHe = l => LABELS_HE[l] || l;
+const COLORS = { person: '#ff5252', car: '#40c4ff', truck: '#40c4ff', bus: '#40c4ff', motorcycle: '#40c4ff', bicycle: '#69f0ae',
+  dog: '#ffd740', cat: '#ffd740', bird: '#ffd740' };
+function decodeDets(d, body) {
+  let o = 0;
+  const w = d.getUint16(0), h = d.getUint16(2), ms = d.getUint16(4), n = d.getUint8(6); o = 7;
+  const list = [];
+  for (let i = 0; i < n; i++) {
+    const x = d.getFloat32(o), y = d.getFloat32(o + 4), bw = d.getFloat32(o + 8), bh = d.getFloat32(o + 12), score = d.getUint8(o + 16); o += 17;
+    const ln = d.getUint8(o++); const label = new TextDecoder().decode(body.subarray(o, o + ln)); o += ln;
+    list.push({ x, y, w: bw, h: bh, score, label });
+  }
+  return { w, h, ms, list };
+}
+function drawDetections(vw, vh) {
+  if (!dets || performance.now() - detsAt > 700 || !cam || !cam.ai || !cam.ai.on) return;
+  const m = ctx2d.getTransform();
+  ctx2d.save();
+  ctx2d.setTransform(1, 0, 0, 1, 0, 0);
+  const dpr = window.devicePixelRatio || 1;
+  ctx2d.lineWidth = 3 * dpr;
+  ctx2d.font = `bold ${14 * dpr}px -apple-system, Arial`;
+  for (const b of dets.list) {
+    // box corners in video pixels (origin at frame centre, as drawn) -> screen
+    const pts = [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]]
+      .map(([u, v]) => m.transformPoint(new DOMPoint(u * vw - vw / 2, v * vh - vh / 2)));
+    const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+    const x0 = Math.min(...xs), y0 = Math.min(...ys), x1 = Math.max(...xs), y1 = Math.max(...ys);
+    const col = COLORS[b.label] || '#e040fb';
+    ctx2d.strokeStyle = col;
+    ctx2d.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    const text = `${labelHe(b.label)} ${b.score}%`;
+    const tw = ctx2d.measureText(text).width + 8 * dpr, th = 20 * dpr;
+    const ty = y0 - th < 0 ? y0 : y0 - th;
+    ctx2d.fillStyle = col; ctx2d.fillRect(x0, ty, tw, th);
+    ctx2d.fillStyle = '#000'; ctx2d.fillText(text, x0 + 4 * dpr, ty + 15 * dpr);
+  }
+  ctx2d.restore();
+}
+$('aiBtn').onclick = () => { if (cam && cam.ai) send(T.AI_CMD, new Uint8Array([cam.ai.on ? 0 : 1])); };
+function refreshAi() {
+  const btn = $('aiBtn'), info = $('aiInfo');
+  if (!cam || !cam.ai || performance.now() - camAt > 5000) { btn.disabled = true; info.textContent = ''; return; }
+  btn.disabled = false;
+  btn.classList.toggle('on', cam.ai.on);
+  btn.textContent = cam.ai.on ? '🤖 זיהוי עצמים: פעיל' : '🤖 זיהוי עצמים: כבוי';
+  if (!cam.ai.on) { info.textContent = 'זיהוי של 80 סוגי עצמים על הטלפון עצמו (אדם, רכב, כלב…)'; return; }
+  if (cam.ai.state === 2) { info.innerHTML = '<span class="bad">טעינת המודל בטלפון נכשלה</span>'; return; }
+  if (cam.ai.state === 0) { info.textContent = 'טוען מודל…'; return; }
+  const fresh = dets && performance.now() - detsAt < 1500 ? dets.list : [];
+  const counts = {};
+  for (const b of fresh) counts[b.label] = (counts[b.label] || 0) + 1;
+  const summary = Object.entries(counts).map(([l, n]) => `${labelHe(l)}${n > 1 ? ' ×' + n : ''}`).join(' · ');
+  info.innerHTML = `${summary || 'לא זוהו עצמים'}<br><span class="dim">${cam.ai.ms}ms לפריים</span>`;
+}
+
 function drawVideo(f) {
   const dpr = window.devicePixelRatio || 1;
   const W = Math.round(canvas.clientWidth * dpr), H = Math.round(canvas.clientHeight * dpr);
@@ -346,6 +418,7 @@ function drawVideo(f) {
   ctx2d.save();
   ctx2d.translate(W / 2, H / 2); ctx2d.rotate(rotation * Math.PI / 180); ctx2d.scale(s, s);
   ctx2d.drawImage(f, -vw / 2, -vh / 2, vw, vh);
+  drawDetections(vw, vh);
   ctx2d.restore();
 }
 
@@ -736,6 +809,7 @@ function refresh() {
   } else w.style.display = 'none';
 
   refreshCamera();
+  refreshAi();
   drawAdi();
   updateMap();
 }

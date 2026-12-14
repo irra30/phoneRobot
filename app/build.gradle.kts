@@ -18,7 +18,12 @@ android {
         versionCode = run.coerceAtLeast(1)
         versionName = "1.$run"
         buildConfigField("String", "GIT_SHA", "\"$sha\"")
+        // Pixel 6 and nearly all current phones are 64-bit ARM; keeps the APK small.
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
+
+    // The AI model is memory-mapped, so it must stay uncompressed in the APK.
+    androidResources { noCompress += "tflite" }
 
     // Fixed signing key (from the GitHub secrets ROBOLINK_KEYSTORE_B64 / ROBOLINK_KEYSTORE_PASSWORD)
     // so every build installs as an update over the previous one. Without it: random debug key.
@@ -69,4 +74,6 @@ dependencies {
     implementation("com.github.mik3y:usb-serial-for-android:3.8.1")
     // OpenStreetMap map, no API key needed
     implementation("org.osmdroid:osmdroid-android:6.1.20")
+    // On-device object detection (EfficientDet-Lite0, 80 COCO classes)
+    implementation("com.google.mediapipe:tasks-vision:0.10.29")
 }

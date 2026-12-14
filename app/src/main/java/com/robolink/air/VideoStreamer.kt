@@ -2,12 +2,15 @@ package com.robolink.air
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.media.Image
+import android.media.ImageReader
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -16,6 +19,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Range
+import android.util.Size
 import android.view.Surface
 
 /** A camera the ground station can switch to. facing: 0 front, 1 back, 2 external. */
@@ -54,6 +58,13 @@ class VideoStreamer(
     private var chars: CameraCharacteristics? = null
     private var config: ByteArray? = null
     @Volatile var running = false; private set
+
+    // Small second camera stream for on-device AI (same field of view and zoom as the video).
+    private val analysisThread = HandlerThread("video-analysis").apply { start() }
+    private val analysisHandler = Handler(analysisThread.looper)
+    private var reader: ImageReader? = null
+    /** Called on the analysis thread with the newest frame; the image is closed afterwards. */
+    @Volatile var analyzer: ((Image) -> Unit)? = null
 
     val cameras: List<CamInfo> = listCameras()
     @Volatile var cameraId: String = cameras.firstOrNull { it.facing == CameraCharacteristics.LENS_FACING_BACK }?.id
@@ -166,7 +177,7 @@ class VideoStreamer(
             override fun onOpened(cam: CameraDevice) {
                 if (id != cameraId) { cam.close(); return } // switched again meanwhile
                 camera = cam
-                createSession(cam, c)
+                createSession(cam, c, withAnalysis = true)
             }
             override fun onDisconnected(cam: CameraDevice) {
                 cam.close()
@@ -181,16 +192,37 @@ class VideoStreamer(
         }, handler)
     }
 
-    private fun createSession(cam: CameraDevice, c: CameraCharacteristics) {
+    private fun pickAnalysisSize(c: CameraCharacteristics): Size? {
+        val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
+        val sizes = map.getOutputSizes(ImageFormat.YUV_420_888)?.filter { it.width in 320..1280 } ?: return null
+        val aspect = width.toFloat() / height
+        return sizes.filter { kotlin.math.abs(it.width.toFloat() / it.height - aspect) < 0.02f }.minByOrNull { it.width }
+            ?: sizes.minByOrNull { it.width }
+    }
+
+    private fun createSession(cam: CameraDevice, c: CameraCharacteristics, withAnalysis: Boolean) {
         val s = surface ?: return
+        reader?.close()
+        reader = null
+        val r = if (withAnalysis) pickAnalysisSize(c)?.let { sz ->
+            ImageReader.newInstance(sz.width, sz.height, ImageFormat.YUV_420_888, 2).apply {
+                setOnImageAvailableListener({ rd ->
+                    val img = try { rd.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
+                    try { analyzer?.invoke(img) } catch (_: Throwable) {} finally { img.close() }
+                }, analysisHandler)
+            }
+        } else null
+        reader = r
+        val outputs = if (r != null) listOf(s, r.surface) else listOf(s)
         @Suppress("DEPRECATION")
-        cam.createCaptureSession(listOf(s), object : CameraCaptureSession.StateCallback() {
+        cam.createCaptureSession(outputs, object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(sess: CameraCaptureSession) {
                 if (camera != cam) { sess.close(); return }
                 session = sess
                 try {
                     val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                         addTarget(s)
+                        r?.let { addTarget(it.surface) }
                         set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                         val ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                         (ranges?.firstOrNull { it.lower == fps && it.upper == fps }
@@ -210,7 +242,12 @@ class VideoStreamer(
                 }
             }
             override fun onConfigureFailed(sess: CameraCaptureSession) {
-                onError("הגדרת המצלמה נכשלה (רזולוציה לא נתמכת?)")
+                if (r != null) {
+                    // This camera can't do the extra stream: keep video, drop AI frames.
+                    createSession(cam, c, withAnalysis = false)
+                } else {
+                    onError("הגדרת המצלמה נכשלה (רזולוציה לא נתמכת?)")
+                }
             }
         }, handler)
     }
@@ -247,7 +284,8 @@ class VideoStreamer(
     private fun closeCamera() {
         try { session?.close() } catch (_: Exception) {}
         try { camera?.close() } catch (_: Exception) {}
-        session = null; camera = null; request = null
+        try { reader?.close() } catch (_: Exception) {}
+        session = null; camera = null; request = null; reader = null
     }
 
     fun switchCamera(id: String) = handler.post {
@@ -289,5 +327,6 @@ class VideoStreamer(
             codec = null; surface = null
         }
         thread.quitSafely()
+        analysisThread.quitSafely()
     }
 }

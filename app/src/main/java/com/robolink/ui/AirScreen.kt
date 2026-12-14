@@ -98,6 +98,7 @@ fun AirScreen(onBack: () -> Unit) {
                 StatusRow("MAVLink", "התקבל ${st.fcRxBytes / 1024} KB · נשלח ${st.fcTxBytes / 1024} KB", st.fcRxBytes > 0)
                 StatusRow("וידאו", st.videoText, st.videoOn)
                 StatusRow("GPS טלפון", st.gpsText, st.gpsFix)
+                StatusRow("זיהוי עצמים (AI)", st.aiText.ifEmpty { "—" }, if (st.aiText.startsWith("פעיל")) true else null)
                 StatusRow("סוללה / טמפ׳", "${st.battery}%% · %.1f°C".format(st.tempC), st.tempC < 45)
                 if (st.error.isNotEmpty()) Text(st.error, color = Red)
                 Text("השידור ממשיך גם כשהמסך כבוי. אפשר לנעול את הטלפון.", style = MaterialTheme.typography.bodySmall)
