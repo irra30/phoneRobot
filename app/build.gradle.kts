@@ -75,4 +75,5 @@ dependencies {
     implementation("com.google.mediapipe:tasks-vision:0.10.29")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303") // real org.json for JVM tests (android.jar only has stubs)
 }

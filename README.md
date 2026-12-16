@@ -20,7 +20,9 @@ Every push to the repository builds a new APK in GitHub Actions (**Build APK**, 
 
 https://github.com/irra30/phoneRobot/releases/latest/download/RoboLink.apk
 
-The first time, Android asks to allow installing apps from the browser. Older versions are on the [Releases](https://github.com/irra30/phoneRobot/releases) page. Builds of other branches are only under **Artifacts** of their Actions run (a zip with the APK inside, needs a GitHub login).
+The first time, Android asks to allow installing apps from the browser.
+
+**Updates from the app:** once installed, the app checks GitHub Releases itself when it opens and offers a newer version ("הורד והתקן"). It downloads the APK and opens Android's installer; you confirm with Install. The first time, Android asks to allow RoboLink to install apps. Don't update during a flight: installing stops the stream. Older versions are on the [Releases](https://github.com/irra30/phoneRobot/releases) page. Builds of other branches are only under **Artifacts** of their Actions run (a zip with the APK inside, needs a GitHub login).
 
 - **Checks:** before building, CI runs `tools/check_protocol.py` (the phone, `gcs.py` and `index.html` agree on the protocol) and the unit tests.
 - **Version:** each build is numbered from the Actions run number (`#8` = version `1.8`). The app shows it on its screen, and the computer ground station shows which version the phone is running.

@@ -6,7 +6,7 @@ RoboLink turns an Android phone (target: Google Pixel 6) into a companion comput
 
 ## Build and run
 
-There is **no local Android toolchain** (no Java/SDK on the dev Mac). The APK is built only by GitHub Actions (`.github/workflows/build-apk.yml`) on every push to `github.com/irra30/phoneRobot`; the APK is the `RoboLink-apk` artifact of the run, and builds of `main` signed with the fixed key are also published as GitHub Release `v1.<run>` (always at `releases/latest/download/RoboLink.apk`). Pushing works through the git credential stored in the macOS keychain. To check a build or read its log without `gh` (not installed):
+There is **no local Android toolchain** (no Java/SDK on the dev Mac). The APK is built only by GitHub Actions (`.github/workflows/build-apk.yml`) on every push to `github.com/irra30/phoneRobot`; the APK is the `RoboLink-apk` artifact of the run, and builds of `main` signed with the fixed key are also published as GitHub Release `v1.<run>` (always at `releases/latest/download/RoboLink.apk`). The app checks that release itself (`Updater.kt`: tag `v1.<run>` vs `BuildConfig.VERSION_CODE`, download to `cacheDir/updates`, install through a FileProvider + Android's installer, which the user confirms), so the release name, tag format and the `RoboLink.apk` asset name must stay as they are. Pushing works through the git credential stored in the macOS keychain. To check a build or read its log without `gh` (not installed):
 
 ```bash
 TOKEN=$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill | sed -n 's/^password=//p')
