@@ -130,6 +130,7 @@ fun AirScreen() {
                 StatusRow("וידאו", st.videoText, st.videoOn)
                 StatusRow("GPS טלפון", st.gpsText, st.gpsFix)
                 StatusRow("זיהוי עצמים (AI)", st.aiText.ifEmpty { "—" }, if (st.aiText.startsWith("פעיל")) true else null)
+                StatusRow("נחיתה מדויקת", st.plandText.ifEmpty { "—" }, st.plandOk)
                 StatusRow("סוללה / טמפ׳", "${st.battery}%% · %.1f°C".format(st.tempC), st.tempC < 45)
                 if (st.recText.isNotEmpty()) StatusRow("הקלטה", st.recText, true)
                 if (st.authOn || st.authRejected > 0) StatusRow("אימות קישור",

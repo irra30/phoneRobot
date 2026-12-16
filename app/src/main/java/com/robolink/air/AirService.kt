@@ -54,6 +54,8 @@ data class AirStatus(
     val authOn: Boolean = false,
     val authRejected: Long = 0,
     val recText: String = "",
+    val plandText: String = "",
+    val plandOk: Boolean? = null,
     val error: String = "",
 )
 
@@ -75,6 +77,7 @@ class AirService : Service() {
     private var video: VideoStreamer? = null
     private var loc: PhoneLocation? = null
     private var detector: Detector? = null
+    private var lander: MarkerLander? = null
     private val main = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -125,6 +128,14 @@ class AirService : Service() {
             onResult = { r -> link?.send(Pkt.DETECTIONS, r.encode()) },
             onError = { error = it },
         )
+        lander = MarkerLander(
+            toFc = { d -> fc?.let { f -> if (f.connected) { f.write(d); fcTx.addAndGet(d.size.toLong()) } } },
+            toGround = { b -> link?.send(Pkt.MARKER, b) },
+            onError = { error = it },
+        ).apply {
+            enabled = prefs.plandOn; markerId = prefs.plandId; sizeMm = prefs.plandSizeMm
+            rotation = prefs.plandRotation; mav.sysid = prefs.plandSysid
+        }
         if (has(Manifest.permission.CAMERA)) startVideo() else error = "אין הרשאת מצלמה"
         if (has(Manifest.permission.ACCESS_FINE_LOCATION)) loc = PhoneLocation(this).also { it.start() }
 
@@ -158,7 +169,13 @@ class AirService : Service() {
             onFrame = ::onVideoFrame,
             onError = { error = it },
         ).also {
-            it.analyzer = detector?.let { d -> d::process }
+            val d = detector
+            val l = lander
+            val vs = it
+            it.analyzer = { img ->
+                try { d?.process(img) } catch (_: Throwable) {}
+                try { l?.process(img, vs.analysisIntrinsics) } catch (_: Throwable) {}
+            }
             it.start()
         }
     }
@@ -248,6 +265,19 @@ class AirService : Service() {
             Pkt.AI_CMD -> {
                 detector?.enabled = b.get().toInt() != 0
                 main.postDelayed({ sendCameraInfo() }, 200)
+            }
+            Pkt.PLAND_CMD -> {
+                val l = lander ?: return
+                val on = b.get().toInt() != 0
+                val id = b.short.toInt().coerceIn(-1, 49)
+                val size = (b.short.toInt() and 0xffff).coerceIn(20, 5000)
+                val rot = (b.short.toInt() and 0xffff) % 360
+                val sys = b.get().toInt() and 0xff
+                l.markerId = id; l.sizeMm = size; l.rotation = rot
+                if (sys in 1..254) l.mav.sysid = sys
+                l.enabled = on
+                prefs.plandOn = on; prefs.plandId = id; prefs.plandSizeMm = size
+                prefs.plandRotation = rot; prefs.plandSysid = l.mav.sysid
             }
             Pkt.VIDEO_CMD -> {
                 when (b.get().toInt()) {
@@ -344,6 +374,7 @@ class AirService : Service() {
             )
             l?.send(Pkt.STATUS, st.encode())
             sendCameraInfo()
+            lander?.reportIfIdle()
 
             val groundOk = l != null && SystemClock.elapsedRealtime() - l.lastRxMs < 3000
             status.value = AirStatus(
@@ -362,6 +393,13 @@ class AirService : Service() {
                 battery = level, tempC = tempC,
                 authOn = prefs.linkKey.isNotBlank(),
                 authRejected = l?.rejected?.get() ?: 0,
+                plandText = lander?.let { m -> if (!m.enabled) "כבוי" else when (m.state) {
+                    0 -> "טוען…"; 2 -> "נכשל"
+                    else -> if (SystemClock.elapsedRealtime() - m.lastFoundMs < 1000) {
+                        val t = m.lastTarget
+                        "סמן נמצא" + (t?.let { " · %.1f מ׳".format(it.distance) } ?: "") + " · נשלחו ${m.sent}"
+                    } else "מחפש סמן · נשלחו ${m.sent}" } } ?: "",
+                plandOk = lander?.let { m -> if (!m.enabled) null else m.state == 1 && SystemClock.elapsedRealtime() - m.lastFoundMs < 1000 },
                 recText = recorder?.let { r -> val sec = (System.currentTimeMillis() - r.startedAtMs) / 1000
                     "מקליט %d:%02d".format(sec / 60, sec % 60) } ?: "",
                 error = error,
@@ -375,6 +413,7 @@ class AirService : Service() {
         stopRecording()
         video?.stop()
         detector?.close()
+        lander?.close()
         fc?.release()
         loc?.stop()
         link?.close()

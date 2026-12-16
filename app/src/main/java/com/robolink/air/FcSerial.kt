@@ -81,6 +81,8 @@ class FcSerial(
         }
     }
 
+    // Called from the UDP thread (ground MAVLink) and the camera thread (LANDING_TARGET): one frame at a time.
+    @Synchronized
     fun write(data: ByteArray) {
         val p = port ?: return
         try { p.write(data, 200) } catch (e: Exception) { disconnect("נכשלה כתיבה לבקר") }

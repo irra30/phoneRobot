@@ -72,6 +72,9 @@ class VideoStreamer(
     private var reader: ImageReader? = null
     /** Called on the analysis thread with the newest frame; the image is closed afterwards. */
     @Volatile var analyzer: ((Image) -> Unit)? = null
+    private var analysisSize: Size? = null
+    /** Pinhole model of the analysis frames at the current camera and zoom (null if unknown). */
+    @Volatile var analysisIntrinsics: Intrinsics? = null; private set
 
     val cameras: List<CamInfo> = listCameras()
     @Volatile var cameraId: String = initialCamera?.takeIf { id -> cameras.any { it.id == id } }
@@ -202,12 +205,31 @@ class VideoStreamer(
         }, handler)
     }
 
+    // Same aspect ratio as the video; about 960-1280 px wide so a landing marker is still found from height.
     private fun pickAnalysisSize(c: CameraCharacteristics): Size? {
         val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
         val sizes = map.getOutputSizes(ImageFormat.YUV_420_888)?.filter { it.width in 320..1280 } ?: return null
         val aspect = width.toFloat() / height
-        return sizes.filter { kotlin.math.abs(it.width.toFloat() / it.height - aspect) < 0.02f }.minByOrNull { it.width }
-            ?: sizes.minByOrNull { it.width }
+        val same = sizes.filter { kotlin.math.abs(it.width.toFloat() / it.height - aspect) < 0.02f }.ifEmpty { sizes }
+        return same.filter { it.width >= 960 }.minByOrNull { it.width } ?: same.maxByOrNull { it.width }
+    }
+
+    private fun updateIntrinsics() {
+        val c = chars
+        val sz = analysisSize
+        if (c == null || sz == null) { analysisIntrinsics = null; return }
+        val active = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        val phys = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val pix = c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        val f = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull()
+        if (active == null || phys == null || pix == null || f == null || phys.width <= 0f || phys.height <= 0f) {
+            analysisIntrinsics = null; return
+        }
+        analysisIntrinsics = MarkerGeometry.intrinsics(
+            active.width().toFloat(), active.height().toFloat(),
+            f / phys.width * pix.width, f / phys.height * pix.height,
+            zoom, sz.width, sz.height,
+        )
     }
 
     private fun createSession(cam: CameraDevice, c: CameraCharacteristics, withAnalysis: Boolean) {
@@ -223,6 +245,8 @@ class VideoStreamer(
             }
         } else null
         reader = r
+        analysisSize = if (r != null) Size(r.width, r.height) else null
+        updateIntrinsics()
         val outputs = if (r != null) listOf(s, r.surface) else listOf(s)
         @Suppress("DEPRECATION")
         cam.createCaptureSession(outputs, object : CameraCaptureSession.StateCallback() {
@@ -311,6 +335,7 @@ class VideoStreamer(
     fun setZoom(z: Float) = handler.post {
         val inf = info() ?: return@post
         zoom = z.coerceIn(inf.zoomMin, inf.zoomMax)
+        updateIntrinsics()
         refresh()
     }
 

@@ -25,6 +25,16 @@ object Pkt {
     // 3=record on the phone [on u8, rotation u16]
     const val VIDEO_CMD = 11
     const val FRAME_TS = 12   // air -> ground: frameId(i32) captureTime(i64, µs, phone elapsedRealtime) for latency
+    // ground -> air: precision landing on an ArUco marker (DICT_4X4_50):
+    // enable(u8) markerId(i16, -1 = any) markerSizeMm(u16) rotation(u16, the ground's display rotation, so that
+    // "up" in the rotated image = the vehicle's nose) sysid(u8, the flight controller's)
+    const val PLAND_CMD = 13
+    // air -> ground, each analysed frame while enabled (else 1 Hz):
+    // enabled(u8) state(u8: 0 loading, 1 ready, 2 failed) ms(u16) markerId(i16) sizeMm(u16) rotation(u16)
+    // bits(u16: the 4x4 pattern of markerId, or of id 0 for "any"; bit r*4+c set = white) sentToFc(u32) found(u8)
+    // if found: id(i16) imgW(u16) imgH(u16) 4 corners x,y (f32, 0..1, camera sensor orientation)
+    // angleX angleY (f32, rad, as sent in LANDING_TARGET) distance (f32, m)
+    const val MARKER = 14
     const val VIDEO_CHUNK = 1180
 }
 
