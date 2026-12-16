@@ -58,11 +58,13 @@ class Detector(
         lastRun = now
         val det = detector ?: create() ?: return
 
-        val w = img.width
-        val h = img.height
+        // The analysis frames are large (for the landing marker); the model only needs ~640 px.
+        val step = if (img.width >= 1200) 2 else 1
+        val w = img.width / step
+        val h = img.height / step
         val bmp = bitmap?.takeIf { it.width == w && it.height == h }
             ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bitmap = it; pixels = IntArray(w * h) }
-        yuvToBitmap(img, bmp)
+        yuvToBitmap(img, bmp, step)
 
         val t0 = SystemClock.elapsedRealtime()
         val res = try {
@@ -108,20 +110,22 @@ class Detector(
         }
     }
 
-    private fun yuvToBitmap(img: Image, bmp: Bitmap) {
-        val w = img.width
-        val h = img.height
+    private fun yuvToBitmap(img: Image, bmp: Bitmap, step: Int) {
+        val w = bmp.width
+        val h = bmp.height
         val yP = img.planes[0]; val uP = img.planes[1]; val vP = img.planes[2]
         val yB = yP.buffer; val uB = uP.buffer; val vB = vP.buffer
         val yRow = yP.rowStride; val yPix = yP.pixelStride
         val uvRow = uP.rowStride; val uvPix = uP.pixelStride
         val out = pixels
         for (j in 0 until h) {
-            val yOff = j * yRow
-            val uvOff = (j shr 1) * uvRow
+            val sj = j * step
+            val yOff = sj * yRow
+            val uvOff = (sj shr 1) * uvRow
             for (i in 0 until w) {
-                val y = yB.get(yOff + i * yPix).toInt() and 0xff
-                val uvI = uvOff + (i shr 1) * uvPix
+                val si = i * step
+                val y = yB.get(yOff + si * yPix).toInt() and 0xff
+                val uvI = uvOff + (si shr 1) * uvPix
                 val u = (uB.get(uvI).toInt() and 0xff) - 128
                 val v = (vB.get(uvI).toInt() and 0xff) - 128
                 val r = (y + 1.402f * v).toInt().coerceIn(0, 255)

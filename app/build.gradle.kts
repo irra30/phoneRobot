@@ -24,6 +24,8 @@ android {
 
     // The AI model is memory-mapped, so it must stay uncompressed in the APK.
     androidResources { noCompress += "tflite" }
+    // OpenCV and MediaPipe may both ship the C++ runtime.
+    packaging { jniLibs { pickFirsts += "**/libc++_shared.so" } }
 
     // Fixed signing key (from the GitHub secrets ROBOLINK_KEYSTORE_B64 / ROBOLINK_KEYSTORE_PASSWORD)
     // so every build installs as an update over the previous one. Without it: random debug key.
@@ -73,6 +75,8 @@ dependencies {
     implementation("com.github.mik3y:usb-serial-for-android:3.8.1")
     // On-device object detection (EfficientDet-Lite0, 80 COCO classes)
     implementation("com.google.mediapipe:tasks-vision:0.10.29")
+    // ArUco marker detection for precision landing
+    implementation("org.opencv:opencv:4.10.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303") // real org.json for JVM tests (android.jar only has stubs)
