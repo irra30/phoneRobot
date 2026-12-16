@@ -5,7 +5,7 @@ Two parts:
 | Part | Where | What it does |
 |---|---|---|
 | **Android app** (UI in Hebrew) | Pixel 6 on the vehicle, connected to the flight controller over USB-C | Relays MAVLink to and from the controller, streams H.264 video from the camera, sends the phone's GPS position, battery and temperature, records video, and runs optional on-phone object detection |
-| **Ground station** (`ground-station/`) | A computer, in Chrome | Video, map with track, artificial horizon, telemetry and commands: ARM/DISARM, modes, takeoff, land, RTL, fly-to on the map, joystick, camera, video quality and recording, AI overlay. Also forwards MAVLink to QGroundControl |
+| **Ground station** (`ground-station/`) | A computer, in Chrome | Video, map with track, artificial horizon, telemetry and commands: ARM/DISARM, modes, takeoff, land, RTL, fly-to on the map, joystick, camera, video quality and recording, AI overlay, precision landing on an ArUco marker. Also forwards MAVLink to QGroundControl |
 
 ```
 [ArduPilot/PX4 controller] --USB-C OTG-- [Pixel 6: RoboLink app] ==UDP (WiFi / 4G+VPN)==> [computer: gcs.py + Chrome]
@@ -74,7 +74,7 @@ The **🎮 Joystick** button enables manual control. Commands are sent as MAVLin
 | Gamepad (Xbox/PS over USB or Bluetooth) | Left stick | Right stick |
 
 - On the keyboard each key gives half deflection; hold Shift for full.
-- **Copter:** the left throttle stick springs back to the middle (500). In ALT_HOLD, LOITER and POSHOLD the middle means "hold altitude". **Do not fly STABILIZE from the joystick**: there the middle is 50% throttle.
+- **Copter throttle** works like an RC transmitter's: it starts at 0 (in the middle if the copter is already flying), stays where you leave it and goes back to 0 on disarm. W/S and the gamepad's left stick move it up and down gradually; dragging the on-screen stick moves it relative to where it was. In ALT_HOLD, LOITER and POSHOLD 50% means "hold altitude"; ALT_HOLD or LOITER are much easier to fly than STABILIZE.
 - **Rover:** the left stick is throttle forward/back (middle = stop) and the right stick is steering. Use MANUAL or ACRO.
 - When the joystick is turned off, or the link drops, the controller returns to the RC transmitter after `RC_OVERRIDE_TIME` (default 3 seconds).
 - The joystick turns itself off if the controller's heartbeat stops.
@@ -90,6 +90,22 @@ The **🎮 Joystick** button enables manual control. Commands are sent as MAVLin
 
 - **Camera:** switch between the phone's back and front cameras, zoom (slider, quick buttons, or mouse wheel over the video) and torch. Video rotation is set per camera.
 - **🤖 Object detection:** runs on the phone itself (MediaPipe EfficientDet-Lite0, 80 COCO classes: person, car, dog…), about 8 times a second, on the phone's GPU when possible (CPU otherwise), and the ground station draws the boxes over the video. Off by default because it heats the phone.
+
+### Precision landing (ArUco marker)
+
+The phone looks for an [ArUco](https://docs.opencv.org/4.x/d5/dae/tutorial_aruco_detection.html) marker (dictionary 4x4_50) in the camera image and sends its direction and distance to the flight controller (`LANDING_TARGET`) about 15 times a second. In LAND, and in the landing at the end of RTL, ArduPilot steers onto the marker while it descends. It runs on the phone, so it still works if the WiFi link drops and the failsafe triggers RTL.
+
+1. **Camera facing down.** Mount the phone so one of its cameras looks straight down, and select that camera in the ground station.
+2. **Rotation:** set the camera's Rotation so the drone's nose is at the top of the video. The phone uses it to know which way is forward.
+3. **Marker:** in the ground station turn on **🎯 Precision landing**, choose the marker ID (0–49, or -1 for any) and the size of its black square, then **🖨 Print marker**. Print at 100% ("Actual size"), measure the black square and correct the size if needed. Glue it flat; matte paper avoids glare. A 20 cm marker is found from roughly 6–10 m with the 720p analysis stream; larger markers from higher up.
+4. **Flight controller** (ArduPilot only; the ground station checks the first two and warns if they're wrong):
+   - `PLND_ENABLED = 1`, `PLND_TYPE = 1` (companion computer), then reboot.
+   - `PLND_YAW_ALIGN = 0` (the rotation is already applied by the phone), `PLND_LAG ≈ 0.1` (camera to controller delay).
+   - A downward rangefinder improves it a lot; without one the distance comes from the marker's size.
+   - GPS is still needed: the drone gets near the marker by GPS, the marker gives the last metres.
+5. **Land:** fly over the marker and press **🛬 Land** (or RTL with the marker at home). The video shows a green frame around the marker and a line from the image centre (straight down) to it.
+
+Bench test without propellers: hold the marker under the drone and check in the ground station that it says "Marker locked" and the LANDING_TARGET count grows.
 
 ## Hardware
 
@@ -119,9 +135,11 @@ The robot app sends to the ground station's IP address (default UDP port 5600), 
 app/src/main/java/com/robolink/
   link/      Protocol.kt (UDP protocol), UdpLink.kt (priority queues), LinkAuth.kt (link key)
   air/       AirService.kt (foreground service), FcSerial.kt (USB), VideoStreamer.kt (Camera2 + H.264),
-             Recorder.kt (MP4), Detector.kt (AI), PhoneLocation.kt
+             Recorder.kt (MP4), Detector.kt (AI), MarkerLander.kt + MarkerGeometry.kt (precision landing),
+             PhoneLocation.kt
+  link/MavOut.kt  the MAVLink messages the phone writes itself (LANDING_TARGET)
   ui/        the app's screen
-app/src/test/  unit tests (link key, packet layout)
+app/src/test/  unit tests (link key, packet layout, LANDING_TARGET, marker geometry)
 ground-station/
   gcs.py     UDP <-> WebSocket bridge, link key, MAVLink forwarding to QGroundControl
   index.html the browser ground station
