@@ -15,10 +15,13 @@ import hashlib
 import hmac
 import json
 import os
+import signal
 import socket
 import struct
 import time
 import webbrowser
+
+from sessionlog import SessionLog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAGIC = 0x52
@@ -84,6 +87,7 @@ state = {
     "signed_no_key": 0,    # signed packets while we have no key (the phone has a link key set)
     "qgc": None,           # (host, port) MAVLink is forwarded to
     "qgc_seen": 0.0,       # last time QGroundControl sent us something
+    "log": None,           # SessionLog of this run (None with --no-log)
 }
 udp_transport = None
 qgc_transport = None
@@ -110,11 +114,13 @@ def broadcast(frame: bytes):
         w.write(frame)
 
 
-def send_to_robot(pkt: bytes):
+def send_to_robot(pkt: bytes, source: str = "page"):
     """pkt = unsigned [0x52][type][body]"""
     a = state["addr"]
     if not a or not udp_transport:
         return
+    if state["log"] and pkt[1] == T_MAV:
+        state["log"].mav_out(pkt[2:], source)
     auth = state["auth"]
     udp_transport.sendto(auth.sign(pkt) if auth else pkt, a)
 
@@ -138,6 +144,8 @@ class UdpProtocol(asyncio.DatagramProtocol):
                 return
             pkt = data
         state["addr"] = addr
+        if state["log"]:
+            state["log"].robot_packet(pkt, addr)
         broadcast(ws_frame(pkt))
         if pkt[1] == T_MAV and qgc_transport and state["qgc"]:
             qgc_transport.sendto(pkt[2:], state["qgc"])
@@ -150,8 +158,10 @@ class QgcProtocol(asyncio.DatagramProtocol):
     """MAVLink from QGroundControl / Mission Planner -> the flight controller."""
 
     def datagram_received(self, data, addr):
+        if state["log"] and time.monotonic() - state["qgc_seen"] > 10:
+            state["log"].event(f"QGroundControl connected from {addr[0]}:{addr[1]}")
         state["qgc_seen"] = time.monotonic()
-        send_to_robot(bytes([MAGIC, T_MAV]) + data)
+        send_to_robot(bytes([MAGIC, T_MAV]) + data, "qgc")
 
     def error_received(self, exc):
         pass  # nobody listening on 14550 yet
@@ -195,6 +205,14 @@ async def ws_loop(reader, writer):
             writer.write(ws_frame(bytes(data), 10))
         elif op == 2 and len(data) >= 2 and data[0] == MAGIC:
             send_to_robot(bytes(data))
+        elif op == 1 and state["log"]:
+            # the page's own messages ({"log": text}) go to events.log
+            try:
+                msg = json.loads(data.decode("utf-8"))
+                if isinstance(msg, dict) and isinstance(msg.get("log"), str):
+                    state["log"].event(msg["log"][:500], "page")
+            except ValueError:
+                pass
 
 
 async def handle_http(reader, writer):
@@ -231,6 +249,8 @@ async def handle_http(reader, writer):
             f"Sec-WebSocket-Accept: {accept}\r\n\r\n".encode()
         )
         clients.add(writer)
+        if state["log"]:
+            state["log"].event(f"browser connected ({len(clients)} open)")
         try:
             await ws_loop(reader, writer)
         except (asyncio.IncompleteReadError, ConnectionError):
@@ -238,6 +258,8 @@ async def handle_http(reader, writer):
         finally:
             clients.discard(writer)
             writer.close()
+            if state["log"]:
+                state["log"].event(f"browser disconnected ({len(clients)} open)")
         return
 
     if path.split("?")[0] in ("/", "/index.html"):
@@ -262,9 +284,20 @@ async def info_loop(udp_port):
             "remote": f"{a[0]}:{a[1]}" if a else "", "ips": local_ips(), "udpPort": udp_port,
             "auth": state["auth"] is not None, "rejected": state["rejected"], "signedNoKey": state["signed_no_key"],
             "qgc": f"{q[0]}:{q[1]}" if q else "", "qgcSeen": time.monotonic() - state["qgc_seen"] < 3,
+            "log": log_path(),
         }
         broadcast(ws_frame(json.dumps(msg).encode(), 1))
+        if state["log"]:
+            state["log"].tick(len(clients), state["rejected"])
         await asyncio.sleep(1)
+
+
+def log_path():
+    lg = state["log"]
+    if not lg:
+        return ""
+    rel = os.path.relpath(lg.dir, HERE)
+    return lg.dir if rel.startswith("..") else os.path.join("ground-station", rel)
 
 
 def parse_hostport(s: str):
@@ -284,6 +317,9 @@ async def main():
     ap.add_argument("--qgc", default="127.0.0.1:14550", metavar="HOST:PORT",
                     help="also forward MAVLink to QGroundControl / Mission Planner here (default 127.0.0.1:14550)")
     ap.add_argument("--no-qgc", action="store_true", help="don't forward MAVLink")
+    ap.add_argument("--log-dir", default=os.path.join(HERE, "logs"),
+                    help="where each run's log folder is made (default ground-station/logs)")
+    ap.add_argument("--no-log", action="store_true", help="don't write a log")
     args = ap.parse_args()
 
     if args.key:
@@ -304,12 +340,28 @@ async def main():
     print(f"  key:    {'on' if args.key else 'off (anyone on the network can talk to the robot; see --key)'}")
     if state["qgc"]:
         print(f"  QGC:    MAVLink forwarded to {args.qgc} (QGroundControl connects by itself)")
+    if not args.no_log:
+        state["log"] = SessionLog(args.log_dir, f"UDP {args.udp}, key {'on' if args.key else 'off'}")
+        print(f"  log:    {state['log'].dir}")
     print("  Ctrl+C to stop")
     if not args.no_browser:
         webbrowser.open(url)
     asyncio.create_task(info_loop(args.udp))
-    async with server:
-        await server.serve_forever()
+    # Ctrl+C, kill and closing the terminal all end here, so the log is closed properly
+    stop = asyncio.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+        if sig is not None:
+            try:
+                loop.add_signal_handler(sig, stop.set)
+            except (NotImplementedError, RuntimeError):
+                pass  # Windows: Ctrl+C still raises KeyboardInterrupt
+    try:
+        async with server:
+            await stop.wait()
+    finally:
+        lg, state["log"] = state["log"], None   # nothing writes to it any more
+        if lg:
+            lg.close()
 
 
 if __name__ == "__main__":

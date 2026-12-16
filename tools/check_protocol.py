@@ -73,7 +73,7 @@ check(rx.verify(bytes.fromhex(vec["VECTOR_AIR"])) == packet, "gcs.py does not ac
 check(rx.verify(bytes.fromhex(vec["VECTOR_AIR"])) is None, "gcs.py accepts a replayed packet")
 
 # --- MAVLink the phone writes itself (MavOut.kt) and that index.html reads, from the message definitions ---
-SIZES = {"uint64_t": 8, "float": 4, "int16_t": 2, "uint16_t": 2, "uint8_t": 1, "char": 1}
+SIZES = {"uint64_t": 8, "int32_t": 4, "float": 4, "int16_t": 2, "uint16_t": 2, "uint8_t": 1, "char": 1}
 MSGS = {  # id: (name, base fields in definition order; extensions excluded)
     149: ("LANDING_TARGET", [("uint64_t", "time_usec"), ("uint8_t", "target_num"), ("uint8_t", "frame"),
                              ("float", "angle_x"), ("float", "angle_y"), ("float", "distance"),
@@ -82,6 +82,18 @@ MSGS = {  # id: (name, base fields in definition order; extensions excluded)
                                 ("char", "param_id", 16), ("int16_t", "param_index")]),
     22: ("PARAM_VALUE", [("char", "param_id", 16), ("float", "param_value"), ("uint16_t", "param_count"),
                          ("uint16_t", "param_index"), ("uint8_t", "param_type")]),
+    # mission protocol (flight path planning in index.html)
+    40: ("MISSION_REQUEST", [("uint8_t", "target_system"), ("uint8_t", "target_component"), ("uint16_t", "seq")]),
+    41: ("MISSION_SET_CURRENT", [("uint8_t", "target_system"), ("uint8_t", "target_component"), ("uint16_t", "seq")]),
+    42: ("MISSION_CURRENT", [("uint16_t", "seq")]),
+    44: ("MISSION_COUNT", [("uint8_t", "target_system"), ("uint8_t", "target_component"), ("uint16_t", "count")]),
+    46: ("MISSION_ITEM_REACHED", [("uint16_t", "seq")]),
+    47: ("MISSION_ACK", [("uint8_t", "target_system"), ("uint8_t", "target_component"), ("uint8_t", "type")]),
+    51: ("MISSION_REQUEST_INT", [("uint8_t", "target_system"), ("uint8_t", "target_component"), ("uint16_t", "seq")]),
+    73: ("MISSION_ITEM_INT", [("uint8_t", "target_system"), ("uint8_t", "target_component"), ("uint16_t", "seq"),
+                           ("uint8_t", "frame"), ("uint16_t", "command"), ("uint8_t", "current"), ("uint8_t", "autocontinue"),
+                           ("float", "param1"), ("float", "param2"), ("float", "param3"), ("float", "param4"),
+                           ("int32_t", "x"), ("int32_t", "y"), ("float", "z")]),
 }
 
 
@@ -106,7 +118,7 @@ def crc_extra(name, fields):
 mavout = kt_consts(read(KT, "MavOut.kt"), "")
 check(mavout.get("LANDING_TARGET_CRC") == crc_extra(*MSGS[149]), "MavOut.kt LANDING_TARGET_CRC is wrong")
 js_crc = {int(k): int(v) for k, v in re.findall(r"(\d+):\s*(\d+)", re.search(r"const CRC_EXTRA = \{([^}]*)\}", html).group(1))}
-for mid in (20, 22):
+for mid in MSGS:
     if mid in js_crc:
         check(js_crc[mid] == crc_extra(*MSGS[mid]), f"index.html CRC_EXTRA[{mid}] should be {crc_extra(*MSGS[mid])}")
 
