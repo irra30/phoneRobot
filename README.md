@@ -16,8 +16,11 @@ Two parts:
 
 Every push to the repository builds a new APK in GitHub Actions (**Build APK**, about 5 minutes). You can also run it by hand: Actions → Build APK → Run workflow.
 
-1. When the run finishes green, open it and download **RoboLink-apk** under **Artifacts** (a zip with the APK inside).
-2. Copy the APK to the phone and install it (allow installing from unknown sources).
+**Install on the phone (simplest):** open this address on the phone and install the file. It is always the newest build of `main`, so keep it as a bookmark:
+
+https://github.com/irra30/phoneRobot/releases/latest/download/RoboLink.apk
+
+The first time, Android asks to allow installing apps from the browser. Older versions are on the [Releases](https://github.com/irra30/phoneRobot/releases) page. Builds of other branches are only under **Artifacts** of their Actions run (a zip with the APK inside, needs a GitHub login).
 
 - **Checks:** before building, CI runs `tools/check_protocol.py` (the phone, `gcs.py` and `index.html` agree on the protocol) and the unit tests.
 - **Version:** each build is numbered from the Actions run number (`#8` = version `1.8`). The app shows it on its screen, and the computer ground station shows which version the phone is running.
