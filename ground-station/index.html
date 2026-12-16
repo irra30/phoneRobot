@@ -761,8 +761,12 @@ $('takeoff').onclick = () => {
 
 // ---------------- joystick (MANUAL_CONTROL) ----------------
 // Sticks are -1..1, y positive = up. Mode 2: left = throttle/yaw, right = pitch/roll.
+// Copter/plane throttle does not spring back: like an RC transmitter it stays where it is left,
+// starts at 0 and returns to 0 on disarm. Keys / gamepad move it up and down, a mouse drag moves it relatively.
 const sticks = { L: { x: 0, y: 0, touch: false }, R: { x: 0, y: 0, touch: false } };
 let manualOn = false, manualSrc = '', manualSent = 0;
+let thr = 0, wasArmed = false, lastTick = performance.now();
+const THR_RATE = 0.5; // full key/stick deflection: 0 -> 100 % in 2 s
 const keys = new Set();
 
 function bindStick(el, s) {
@@ -774,7 +778,7 @@ function bindStick(el, s) {
     if (m > 1) { dx /= m; dy /= m; }
     s.x = dx; s.y = -dy; s.touch = true;
   };
-  el.addEventListener('pointerdown', e => { pid = e.pointerId; el.setPointerCapture(pid); upd(e); });
+  el.addEventListener('pointerdown', e => { pid = e.pointerId; el.setPointerCapture(pid); upd(e); s.y0 = s.y; s.start = true; });
   el.addEventListener('pointermove', e => { if (e.pointerId === pid) upd(e); });
   const end = e => { if (e.pointerId === pid) { pid = null; s.x = 0; s.y = 0; s.touch = false; } };
   el.addEventListener('pointerup', end);
@@ -801,14 +805,28 @@ function readInputs() {
     if (out.L.x || out.L.y || out.R.x || out.R.y) src.add('gamepad');
   }
   const k = (keys.has('ShiftLeft') || keys.has('ShiftRight')) ? 1 : 0.5;
+  out.thrRate = out.L.y;
   const kv = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } };
   for (const code of keys) { const m = KEYMAP[code]; if (m) kv[m[0]][m[1]] += m[2] * k; }
   for (const side of ['L', 'R']) {
-    if (kv[side].x || kv[side].y) { out[side] = kv[side]; src.add('keyboard'); }
+    if (kv[side].x || kv[side].y) { out[side] = kv[side]; src.add('keyboard'); if (side === 'L') out.thrRate = kv.L.y; }
     if (sticks[side].touch) { out[side] = { x: sticks[side].x, y: sticks[side].y }; src.add('mouse/touch'); }
   }
   manualSrc = [...src].join(' + ');
   return out;
+}
+
+function heldThrottle() { return !(V.ap !== 12 && vclass() === 'rover'); }
+
+function updateThrottle(inp, dt) {
+  if (V.armed !== wasArmed) { wasArmed = V.armed; if (!V.armed) thr = 0; }
+  const L = sticks.L;
+  if (L.touch) {
+    if (L.start) { L.base = thr; L.start = false; }
+    thr = L.base + (L.y - L.y0) / 2;
+  } else thr += inp.thrRate * THR_RATE * dt;
+  thr = Math.max(0, Math.min(1, thr));
+  inp.L.y = thr * 2 - 1; // the copter branch below maps -1..1 to z 0..1000
 }
 
 function manualControl(inp) {
@@ -818,7 +836,7 @@ function manualControl(inp) {
     // ArduPilot Rover: y = steering, z = throttle (-1000..1000, centre = stop)
     x = 0; y = c(inp.R.x); z = c(inp.L.y); r = 0;
   } else {
-    // Copter / Plane / PX4: x = pitch, y = roll, z = throttle 0..1000 (centre 500 = hold altitude in ALT_HOLD/LOITER), r = yaw
+    // Copter / Plane / PX4: x = pitch, y = roll, z = throttle 0..1000 (held, see updateThrottle; 500 = hold altitude in ALT_HOLD/LOITER), r = yaw
     x = c(inp.R.y); y = c(inp.R.x); z = Math.round((Math.max(-1, Math.min(1, inp.L.y)) + 1) * 500); r = c(inp.L.x);
   }
   const p = new DataView(new ArrayBuffer(11));
@@ -829,7 +847,9 @@ function manualControl(inp) {
 
 let lastManual = null;
 setInterval(() => {
-  const inp = readInputs();
+  const inp = readInputs(), now = performance.now();
+  const dt = Math.min(0.2, (now - lastTick) / 1000); lastTick = now;
+  if (heldThrottle()) updateThrottle(inp, dt);
   for (const side of ['L', 'R']) {
     const el = $('stick' + side), knob = el.querySelector('.knob'), rad = el.clientWidth / 2;
     knob.style.transform = `translate(${inp[side].x * rad}px, ${-inp[side].y * rad}px)`;
@@ -844,6 +864,7 @@ setInterval(() => {
 function setManual(on) {
   manualOn = on;
   keys.clear();
+  if (on) { thr = V.armed && V.alt > 1 ? 0.5 : 0; wasArmed = V.armed; } // in the air: start at mid (hold altitude)
   $('videoWrap').classList.toggle('manual', on);
   $('manualBtn').classList.toggle('on', on);
   $('manualBtn').textContent = on ? '🎮 Joystick: on – click to turn off' : '🎮 Joystick: off';
@@ -855,12 +876,13 @@ $('manualBtn').onclick = () => {
 };
 
 function manualInfoText() {
-  if (!manualOn) return 'Keyboard: W/S throttle · A/D yaw · arrows pitch/roll · Shift = full. Gamepads are detected automatically.';
+  if (!manualOn) return 'Keyboard: W/S throttle up/down (stays where you leave it, starts at 0) · A/D yaw · arrows pitch/roll · Shift = faster/full. Gamepads are detected automatically.';
   const pad = [...(navigator.getGamepads ? navigator.getGamepads() : [])].find(g => g);
   const head = `Input: ${manualSrc || '—'}${pad ? ' · gamepad connected' : ''}`;
   if (!lastManual) return head + ' · <span class="warn">no flight controller – not sending</span>';
   const m = lastManual;
-  return head + `<br>x ${m.x} · y ${m.y} · z ${m.z} · r ${m.r} · ${manualSent} sent`;
+  const t = heldThrottle() ? `<b>throttle ${Math.round(thr * 100)}%</b> · ` : '';
+  return head + `<br>${t}x ${m.x} · y ${m.y} · z ${m.z} · r ${m.r} · ${manualSent} sent`;
 }
 
 // ---------------- artificial horizon ----------------
