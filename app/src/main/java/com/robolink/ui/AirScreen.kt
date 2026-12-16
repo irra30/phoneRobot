@@ -22,6 +22,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -36,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,8 +47,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
+import com.robolink.BuildConfig
 import com.robolink.Prefs
+import com.robolink.Updater
 import com.robolink.air.AirService
 import com.robolink.appVersionLabel
 import com.robolink.localIps
@@ -110,6 +116,7 @@ fun AirScreen() {
             Text("RoboLink", style = MaterialTheme.typography.headlineMedium)
             Text("הטלפון שעל הכלי: וידאו, מיקום וטלמטריה מבקר הטיסה לתחנת הקרקע במחשב.",
                 style = MaterialTheme.typography.bodySmall)
+            UpdateCard(flying = st.running)
             if (!batteryOk) {
                 Text("אנדרואיד עלול לעצור את השידור ברקע כדי לחסוך סוללה. מומלץ לבטל את חיסכון הסוללה לאפליקציה.",
                     color = Orange)
@@ -168,6 +175,55 @@ fun AirScreen() {
             }
             Text("כתובות הטלפון הזה: " + localIps().joinToString("  "), style = MaterialTheme.typography.bodySmall)
             Text(appVersionLabel(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** New version from GitHub Releases: check, download, then Android's installer (the user confirms). */
+@Composable
+private fun UpdateCard(flying: Boolean) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val state by Updater.state.collectAsState()
+    var canInstall by remember { mutableStateOf(Updater.canInstall(ctx)) }
+    LaunchedEffect(Unit) { if (Updater.state.value is Updater.State.Idle) Updater.check() }
+    LaunchedEffect(Unit) { while (true) { canInstall = Updater.canInstall(ctx); delay(1500) } }
+    val small = MaterialTheme.typography.bodySmall
+
+    when (val s = state) {
+        Updater.State.Idle -> {}
+        Updater.State.Checking -> Text("בודק עדכונים…", style = small)
+        Updater.State.UpToDate -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("✓ הגרסה עדכנית", style = small, color = Green, modifier = Modifier.weight(1f))
+            TextButton(onClick = { scope.launch { Updater.check() } }) { Text("בדוק שוב") }
+        }
+        is Updater.State.Available -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("גרסה חדשה זמינה: ${s.release.name} (מותקנת ${BuildConfig.VERSION_NAME})", color = Orange)
+            if (flying) Text("ההתקנה תעצור את השידור – לא לעדכן בזמן טיסה", color = Red, style = small)
+            Button(onClick = { scope.launch { Updater.download(ctx, s.release) } }, modifier = Modifier.fillMaxWidth()) {
+                Text("הורד והתקן")
+            }
+        }
+        is Updater.State.Downloading -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("מוריד ${s.release.name}… ${s.percent}%", style = small)
+            LinearProgressIndicator(progress = { s.percent / 100f }, modifier = Modifier.fillMaxWidth())
+        }
+        is Updater.State.Ready -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (flying) Text("ההתקנה תעצור את השידור – לא לעדכן בזמן טיסה", color = Red, style = small)
+            if (!canInstall) {
+                Text("יש לאשר ל-RoboLink להתקין אפליקציות (פעם אחת)", color = Orange)
+                Button(onClick = { Updater.openInstallPermission(ctx) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("פתח הגדרות")
+                }
+            } else {
+                Button(onClick = { Updater.install(ctx, s.file) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("התקן גרסה ${s.release.name}")
+                }
+            }
+        }
+        is Updater.State.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(s.message, style = small, color = Orange, modifier = Modifier.weight(1f))
+            TextButton(onClick = { scope.launch { Updater.check() } }) { Text("נסה שוב") }
         }
     }
 }
