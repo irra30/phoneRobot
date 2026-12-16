@@ -72,9 +72,56 @@ rx = gcs.LinkAuth(vec["VECTOR_KEY"])
 check(rx.verify(bytes.fromhex(vec["VECTOR_AIR"])) == packet, "gcs.py does not accept the phone's signed packet")
 check(rx.verify(bytes.fromhex(vec["VECTOR_AIR"])) is None, "gcs.py accepts a replayed packet")
 
+# --- MAVLink the phone writes itself (MavOut.kt) and that index.html reads, from the message definitions ---
+SIZES = {"uint64_t": 8, "float": 4, "int16_t": 2, "uint16_t": 2, "uint8_t": 1, "char": 1}
+MSGS = {  # id: (name, base fields in definition order; extensions excluded)
+    149: ("LANDING_TARGET", [("uint64_t", "time_usec"), ("uint8_t", "target_num"), ("uint8_t", "frame"),
+                             ("float", "angle_x"), ("float", "angle_y"), ("float", "distance"),
+                             ("float", "size_x"), ("float", "size_y")]),
+    20: ("PARAM_REQUEST_READ", [("uint8_t", "target_system"), ("uint8_t", "target_component"),
+                                ("char", "param_id", 16), ("int16_t", "param_index")]),
+    22: ("PARAM_VALUE", [("char", "param_id", 16), ("float", "param_value"), ("uint16_t", "param_count"),
+                         ("uint16_t", "param_index"), ("uint8_t", "param_type")]),
+}
+
+
+def x25(data, crc=0xFFFF):
+    for byte in data:
+        t = byte ^ (crc & 0xFF)
+        t = (t ^ (t << 4)) & 0xFF
+        crc = ((crc >> 8) ^ (t << 8) ^ (t << 3) ^ (t >> 4)) & 0xFFFF
+    return crc
+
+
+def crc_extra(name, fields):
+    crc = x25((name + " ").encode())
+    for f in sorted(fields, key=lambda f: -SIZES[f[0]]):  # wire order: by size, stable
+        crc = x25((f[0] + " ").encode(), crc)
+        crc = x25((f[1] + " ").encode(), crc)
+        if len(f) > 2:
+            crc = x25(bytes([f[2]]), crc)
+    return (crc & 0xFF) ^ (crc >> 8)
+
+
+mavout = kt_consts(read(KT, "MavOut.kt"), "")
+check(mavout.get("LANDING_TARGET_CRC") == crc_extra(*MSGS[149]), "MavOut.kt LANDING_TARGET_CRC is wrong")
+js_crc = {int(k): int(v) for k, v in re.findall(r"(\d+):\s*(\d+)", re.search(r"const CRC_EXTRA = \{([^}]*)\}", html).group(1))}
+for mid in (20, 22):
+    if mid in js_crc:
+        check(js_crc[mid] == crc_extra(*MSGS[mid]), f"index.html CRC_EXTRA[{mid}] should be {crc_extra(*MSGS[mid])}")
+
+import struct  # noqa: E402
+mt = dict(re.findall(r'const val (VECTOR_\w+) =\s*"([^"]*)"', read(ROOT, "app/src/test/java/com/robolink/link/MavOutTest.kt")))
+pl = struct.pack("<Qfffff", 1700000000000000, 0.1, -0.2, 5.0, 0.05, 0.06) + bytes([0, mavout["MAV_FRAME_BODY_FRD"]])
+pl += bytes(28) + bytes([mavout["LANDING_TARGET_TYPE_VISION_FIDUCIAL"], 0])
+pl = pl.rstrip(b"\0") or b"\0"
+hdr = bytes([0xFD, len(pl), 0, 0, 0, 1, 191]) + (149).to_bytes(3, "little")
+lt = (hdr + pl + x25(bytes([crc_extra(*MSGS[149])]), x25(hdr[1:] + pl)).to_bytes(2, "little")).hex()
+check(lt == mt.get("VECTOR_LANDING_TARGET"), f"LANDING_TARGET {lt} != MavOutTest {mt.get('VECTOR_LANDING_TARGET')}")
+
 if errors:
     print("Protocol check FAILED:")
     for e in errors:
         print("  -", e)
     sys.exit(1)
-print(f"Protocol check OK ({len(pkt) - 2} packet types, link-key vectors match)")
+print(f"Protocol check OK ({len(pkt) - 2} packet types, link-key and LANDING_TARGET vectors match)")

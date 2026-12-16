@@ -32,6 +32,23 @@ class Prefs(ctx: Context) {
     var linkKey: String
         get() = sp.getString("link_key", "")!!
         set(v) = sp.edit().putString("link_key", v).apply()
+    // Precision landing settings come from the ground station and are kept, so a landing after the
+    // Wi-Fi link drops (RTL failsafe) still uses the marker.
+    var plandOn: Boolean
+        get() = sp.getBoolean("pland_on", false)
+        set(v) = sp.edit().putBoolean("pland_on", v).apply()
+    var plandId: Int
+        get() = sp.getInt("pland_id", 0)
+        set(v) = sp.edit().putInt("pland_id", v).apply()
+    var plandSizeMm: Int
+        get() = sp.getInt("pland_size", 200)
+        set(v) = sp.edit().putInt("pland_size", v).apply()
+    var plandRotation: Int
+        get() = sp.getInt("pland_rot", 0)
+        set(v) = sp.edit().putInt("pland_rot", v).apply()
+    var plandSysid: Int
+        get() = sp.getInt("pland_sysid", 1)
+        set(v) = sp.edit().putInt("pland_sysid", v).apply()
 }
 
 /** This phone's IPv4 addresses, e.g. "wlan0: 192.168.1.5" (tun0 = Tailscale/VPN). */
