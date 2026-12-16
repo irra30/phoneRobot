@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # publish the APK to GitHub Releases
     steps:
       - uses: actions/checkout@v4
 
@@ -50,3 +52,18 @@ jobs:
         with:
           name: RoboLink-apk
           path: app/build/outputs/apk/debug/*.apk
+
+      # Builds of main signed with the fixed key become the latest release, so the phone can always
+      # download the newest APK from one address:
+      # https://github.com/irra30/phoneRobot/releases/latest/download/RoboLink.apk
+      - name: Publish to GitHub Releases (main only)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && env.ROBOLINK_KEYSTORE != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/*.apk "$RUNNER_TEMP/RoboLink.apk"
+          VERSION="1.${GITHUB_RUN_NUMBER}"
+          printf '%s\n\nCommit %s. Install on the phone: open the APK and tap Install (it updates the existing app).\n' \
+            "$(git log -1 --pretty=%s)" "${GITHUB_SHA::7}" > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" "$RUNNER_TEMP/RoboLink.apk" --target "$GITHUB_SHA" \
+            --title "RoboLink $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --latest
