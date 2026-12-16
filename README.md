@@ -43,6 +43,16 @@ Chrome opens `http://localhost:8080` with video, map, artificial horizon, teleme
 - The page must be opened through `localhost`, because video decoding (WebCodecs) does not work from an IP address. Chrome is recommended.
 - If macOS asks whether Python may accept incoming connections, allow it.
 
+### Log of every run
+
+Each start of `gcs.py` makes a new folder `ground-station/logs/<date>_<time>/` (its path is printed at startup and shown under Robot phone) with:
+
+- `events.log`: what happened, with times: link to the phone up/lost, flight controller found, arm/disarm, mode changes, the flight controller's messages (PreArm, errors), every command sent (from the page or QGroundControl) and its result, mission upload, phone warnings (heat, battery), and the page's own messages.
+- `flight.tlog`: all MAVLink in both directions in the standard telemetry-log format. Open it in QGroundControl (Analyze › Log replay), Mission Planner or MAVExplorer to replay the flight and graph anything.
+- `status.csv`: one row a second: link, data rates, phone (GPS, battery, temperature, video) and vehicle (mode, armed, altitude, speed, battery, GPS). Opens in Excel / Numbers.
+
+`--log-dir DIR` puts the folders elsewhere, `--no-log` turns logging off. Old logs are never deleted automatically; the tlog grows by roughly 10–30 MB per flight hour.
+
 ### Link key (recommended)
 
 Without a key, any device on the same network that knows the port can send commands to the robot (including ARM). With a key, every packet in both directions is signed (HMAC-SHA256) and replays are rejected:
@@ -61,7 +71,16 @@ If only one side has the key, or they differ, nothing connects and both sides sa
 - **🛫 Takeoff** climbs to the altitude in the "Takeoff to … m" field (default 5 m, remembered). On ArduPilot it switches to GUIDED, arms, and sends `MAV_CMD_NAV_TAKEOFF`; if any step fails (e.g. a PreArm check) it stops and shows why. It needs a 3D GPS fix. After takeoff the copter hovers in GUIDED.
 - **🛬 Land** switches to LAND and the copter lands where it is (on a rover this button is HOLD).
 - RTL returns home and lands there.
+- **Speed** (m/s, default 5) sets how fast fly-to and RTL go (`MAV_CMD_DO_CHANGE_SPEED`). ArduPilot falls back to `WPNAV_SPEED` / `RTL_SPEED` on every mode change, so the ground station sends it again after switching to GUIDED or RTL, and immediately when you change it during such a flight.
 - **Fly to a point:** in flight, click the map. After a confirmation the vehicle switches to GUIDED (if it isn't already) and goes there at its current altitude (minimum 3 m); a green marker shows the target until it arrives. Limit 1000 m. ArduPilot copters and rovers only.
+
+### Mission (flight path)
+
+Under the map, **✏️ Edit path** enlarges the map; click to add points (numbered), drag a point to move it, right-click or ✕ to delete it, and set each point's altitude in the list. New points get the altitude in "New points at", and must be within 2 km of the vehicle. "At the end" chooses return home (RTL), land at the last point, or hover there. The path is kept in the browser.
+
+**▶ Start mission** shows the distance and estimated time and asks for confirmation, uploads the mission if it changed (MAVLink mission protocol), takes off in GUIDED to the first point's altitude when the copter is on the ground (no RC needed), then switches to AUTO. The current point is highlighted in green, and the ground station reports each point reached. The Speed field becomes a `DO_CHANGE_SPEED` item at the start of the mission. To stop a mission, press Land, RTL, or choose another mode. **⬆ Upload** only uploads (e.g. to check it in QGroundControl).
+
+Uploaded mission: home, `NAV_TAKEOFF` (copter), `DO_CHANGE_SPEED`, one `NAV_WAYPOINT` per point (altitude relative to home), then `NAV_RETURN_TO_LAUNCH` or `NAV_LAND`. Tested against a simulated ArduCopter only, not yet on the real drone.
 
 ### Joystick (manual control)
 

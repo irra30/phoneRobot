@@ -28,7 +28,7 @@ python3 gcs.py --udp 5700 --http 8090 --no-browser --qgc 127.0.0.1:14551   # tes
 python3 gcs.py --key "passphrase"              # link key, must match the phone app's
 ```
 
-`gcs.py` also forwards MAVLink to QGroundControl on UDP `127.0.0.1:14550` (`--qgc`, `--no-qgc`); a test instance should use another port so it doesn't feed the user's QGroundControl.
+Each run writes `ground-station/logs/<date>_<time>/` (gitignored): `events.log`, `flight.tlog` (both MAVLink directions, split into whole packets), `status.csv` — see `sessionlog.py`; the page sends its own messages to it as WebSocket text `{"log": ...}`. `--no-log` / `--log-dir`. `gcs.py` also forwards MAVLink to QGroundControl on UDP `127.0.0.1:14550` (`--qgc`, `--no-qgc`); a test instance should use another port so it doesn't feed the user's QGroundControl.
 
 The page must be opened via `localhost`: WebCodecs (video decoding) needs a secure context. Chrome is the target browser.
 

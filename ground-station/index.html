@@ -34,7 +34,7 @@
   #rtl { background: #e65100; } #hold { background: #4a148c; } #takeoff { background: #00838f; }
   .numIn { width: 56px; font: inherit; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); background: #2a2f37; color: #fff; }
   #plandBtn { width: 100%; background: #37474f; } #plandBtn.on { background: #2e7d32; }
-  #toAltBox { justify-content: center; } #toAlt { width: 56px; font: inherit; padding: 6px; border-radius: 6px; border: 1px solid var(--line); background: #2a2f37; color: #fff; }
+  #toAltBox { justify-content: center; } #toAlt, #spd { width: 56px; font: inherit; padding: 6px; border-radius: 6px; border: 1px solid var(--line); background: #2a2f37; color: #fff; }
   #msgs { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
   #msgs div { background: #1d2127; padding: 4px 8px; border-radius: 4px; }
   fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
@@ -63,6 +63,19 @@
   #recBtn { background: #2a2f37; width: 100%; margin-top: 8px; }
   #recBtn.on { background: #c62828; }
   #vInfo { margin-top: 4px; }
+  body.misEdit #map { height: 520px; }
+  #misBox .row { flex-wrap: wrap; gap: 8px; }
+  #misBox select { background: #2a2f37; padding: 4px 6px; font-size: 13px; }
+  #misEdit { background: #37474f; } #misEdit.on { background: #1565c0; }
+  #misUpload { background: #455a64; } #misStart { background: #2e7d32; } #misClear { background: #37474f; }
+  #misList { max-height: 170px; overflow-y: auto; margin-top: 6px; }
+  #misList .wp { display: flex; align-items: center; gap: 8px; padding: 2px 0; border-bottom: 1px solid var(--line); }
+  #misList .wp.cur { background: rgba(41, 121, 255, .25); }
+  #misList .wp b { width: 22px; text-align: center; }
+  #misList .wp span { flex: 1; }
+  #misList .wp button { padding: 2px 8px; background: #3a3f47; }
+  .wp-icon { background: #2979ff; color: #fff; border: 2px solid #fff; border-radius: 50%; font: 700 12px/20px sans-serif; text-align: center; }
+  .wp-icon.cur { background: #00c853; }
   .fly-target { background: #00e676; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 8px #00e676; }
   #zoomVal { min-width: 44px; text-align: center; font-weight: 700; direction: ltr; }
 </style>
@@ -88,6 +101,21 @@
   <div id="side">
     <div id="map"></div>
     <label class="row small"><input type="checkbox" id="follow" checked> Follow vehicle · in flight, click the map to fly there</label>
+    <fieldset id="misBox">
+      <legend>Mission (flight path)</legend>
+      <div class="row small">
+        <button id="misEdit">✏️ Edit path</button>
+        <label class="row">New points at <input type="number" class="numIn" id="misAlt" min="2" max="120" step="1"> m</label>
+        <label class="row">At the end <select id="misEnd">
+          <option value="rtl">return home (RTL)</option><option value="land">land at the last point</option>
+          <option value="hover">hover at the last point</option></select></label>
+      </div>
+      <div id="misList" class="small"></div>
+      <div class="row" style="margin-top:6px">
+        <button id="misUpload">⬆ Upload</button><button id="misStart">▶ Start mission</button><button id="misClear">Clear</button>
+      </div>
+      <div id="misInfo" class="small"></div>
+    </fieldset>
     <div class="row">
       <canvas id="adi" width="150" height="150"></canvas>
       <div id="nums">
@@ -106,6 +134,7 @@
       <button id="hold">🛬 Land</button>
       <button id="rtl">RTL – Return home</button>
       <label class="row small" id="toAltBox">Takeoff to <input type="number" id="toAlt" min="1" max="120" step="1"> m</label>
+      <label class="row small" id="spdBox" title="Speed for fly-to and RTL; sent again after every mode change">Speed <input type="number" id="spd" min="1" max="20" step="0.5"> m/s</label>
       <button id="manualBtn">🎮 Joystick: off</button>
     </div>
     <div id="manualInfo" class="small"></div>
@@ -568,7 +597,7 @@ function drawVideo(f) {
 }
 
 // ---------------- MAVLink ----------------
-const CRC_EXTRA = { 20: 214, 22: 220, 86: 5, 69: 243, 0: 50, 1: 124, 11: 89, 24: 24, 30: 39, 33: 104, 66: 148, 74: 20, 76: 152, 77: 143, 253: 83 };
+const CRC_EXTRA = { 40: 230, 41: 28, 42: 28, 44: 221, 46: 11, 47: 153, 51: 196, 73: 38, 20: 214, 22: 220, 86: 5, 69: 243, 0: 50, 1: 124, 11: 89, 24: 24, 30: 39, 33: 104, 66: 148, 74: 20, 76: 152, 77: 143, 253: 83 };
 function crcAcc(b, crc) {
   let t = (b ^ (crc & 0xff)) & 0xff;
   t = (t ^ (t << 4)) & 0xff;
@@ -644,29 +673,33 @@ const V = {
 };
 let lastAtt = 0, lastStreamReq = 0;
 const messages = [];
-function addMsg(text, sev) { messages.push({ text, sev, t: performance.now() }); while (messages.length > 6) messages.shift(); }
+function addMsg(text, sev, fromFc) {
+  messages.push({ text, sev, t: performance.now() }); while (messages.length > 6) messages.shift();
+  // the ground station's log (events.log) records the flight controller's own messages itself
+  if (!fromFc && ws && ws.readyState === 1) ws.send(JSON.stringify({ log: text }));
+}
 
 function onMav(m) {
   const d = m.d, now = performance.now();
   if (m.id === 0) {
     const type = d.getUint8(4), ap = d.getUint8(5);
     if (ap === 8 || type === 6) return;
-    if (V.sys < 0) { V.sys = m.sys; V.comp = m.comp; addMsg(`Flight controller found (sysid ${m.sys})`, 6); requestStreams(); }
+    if (V.sys < 0) { V.sys = m.sys; V.comp = m.comp; addMsg(`Flight controller found (sysid ${m.sys})`, 6, true); requestStreams(); }
     if (m.sys !== V.sys || m.comp !== V.comp) return;
     const armed = (d.getUint8(6) & 0x80) !== 0;
-    if (V.hb && armed !== V.armed) addMsg(armed ? 'ARMED' : 'DISARMED', 4);
+    if (V.hb && armed !== V.armed) addMsg(armed ? 'ARMED' : 'DISARMED', 4, true);
     Object.assign(V, { hb: now, type, ap, armed, custom: d.getUint32(0, true) });
     return;
   }
   if (m.sys !== V.sys) return;
   if (m.id === 253) {
     let s = ''; for (let k = 1; k < 51 && m.raw[k]; k++) s += String.fromCharCode(m.raw[k]);
-    addMsg(s, d.getUint8(0)); return;
+    addMsg(s, d.getUint8(0), true); return;
   }
   if (m.id === 77) {
     const res = ['accepted', 'temporarily rejected', 'denied', 'unsupported', 'failed', 'in progress'][d.getUint8(2)] || d.getUint8(2);
     const cmd = d.getUint16(0, true);
-    addMsg(`${cmd === 400 ? 'Arm/disarm' : cmd === 176 ? 'Mode change' : cmd === 22 ? 'Takeoff' : 'Command ' + cmd}: ${res}`, d.getUint8(2) === 0 ? 6 : 3);
+    addMsg(`${cmd === 400 ? 'Arm/disarm' : cmd === 176 ? 'Mode change' : cmd === 22 ? 'Takeoff' : cmd === 178 ? 'Speed change' : 'Command ' + cmd}: ${res}`, d.getUint8(2) === 0 ? 6 : 3, true);
     return;
   }
   if (m.comp !== V.comp) return;
@@ -680,6 +713,10 @@ function onMav(m) {
       let n = ''; for (let k = 8; k < 24 && m.raw[k]; k++) n += String.fromCharCode(m.raw[k]);
       params[n] = d.getFloat32(0, true); break;
     }
+    case 40: case 51: onMissionRequest(d.getUint16(0, true), d.getUint8(2)); break;
+    case 47: onMissionAck(d.getUint8(2), d.getUint8(0)); break;
+    case 42: mis.current = d.getUint16(0, true); mis.currentAt = now; break;
+    case 46: onMissionReached(d.getUint16(0, true)); break;
     case 74: V.gs = d.getFloat32(4, true); V.vs = d.getFloat32(12, true); V.hdg = d.getInt16(16, true); V.thr = d.getUint16(18, true); break;
   }
 }
@@ -728,7 +765,27 @@ $('arm').onclick = () => {
   if (confirm(arm ? 'Arm motors? Make sure the area is clear.' : 'Disarm motors? (Disarming in the air will drop a copter)')) command(400, arm ? 1 : 0);
 };
 $('mode').onchange = e => { const m = modeList().find(x => x.name === e.target.value); if (m) setMode(m); };
-$('rtl').onclick = () => { const m = findMode('RTL', 'RETURN', 'SMART_RTL'); m ? setMode(m) : addMsg('No RTL mode', 4); };
+$('rtl').onclick = async () => {
+  const m = findMode('RTL', 'RETURN', 'SMART_RTL');
+  if (!m) { addMsg('No RTL mode', 4); return; }
+  setMode(m);
+  if (await waitFor(() => modeName() === m.name, 3000)) sendSpeed();
+};
+
+// ---------------- speed (MAV_CMD_DO_CHANGE_SPEED, ground speed) ----------------
+// ArduPilot goes back to WPNAV_SPEED / RTL_SPEED whenever the mode changes or a new GUIDED target
+// starts, so the speed is sent after those, and right away when it is changed during such a flight.
+$('spd').value = localStorage.getItem('spd') || 5;
+const speed = () => { const v = +$('spd').value; return v >= 1 && v <= 20 ? v : 5; };
+function sendSpeed() { if (V.sys >= 0) sendMav(commandLong(178, [1, speed(), -1, 0])); }
+$('spd').onchange = e => {
+  const v = +e.target.value;
+  if (!(v >= 1 && v <= 20)) { e.target.value = speed(); addMsg('Speed must be 1–20 m/s', 4); return; }
+  localStorage.setItem('spd', v);
+  if (V.armed && ['GUIDED', 'RTL', 'SMART_RTL', 'AUTO', 'RETURN', 'MISSION'].includes(modeName())) {
+    sendSpeed(); addMsg(`Speed: ${v} m/s`, 6);
+  }
+};
 $('hold').onclick = () => {
   const m = vclass() === 'rover' ? findMode('HOLD', 'LOITER') : findMode('LAND');
   m ? setMode(m) : addMsg('No LAND/HOLD mode', 4);
@@ -942,7 +999,7 @@ let flyTarget = null, flyMarker = null, flyLine = null, flyBusy = false;
 if (map) {
   flyMarker = L.marker([0, 0], { icon: L.divIcon({ className: 'fly-target', iconSize: [16, 16], iconAnchor: [8, 8] }) });
   flyLine = L.polyline([], { color: '#00e676', weight: 2, dashArray: '6 6' });
-  map.on('click', e => flyTo(e.latlng));
+  map.on('click', e => mis.edit ? addWaypoint(e.latlng) : flyTo(e.latlng));
 }
 function clearFlyTarget() {
   flyTarget = null;
@@ -962,7 +1019,7 @@ async function flyTo(ll) {
   if (!guided) return;
   const sw = modeName() !== 'GUIDED';
   if (!confirm(`${copter ? 'Fly' : 'Drive'} to this point?
-${Math.round(dist)} m away${copter ? `, at ${alt} m altitude` : ''}.` +
+${Math.round(dist)} m away${copter ? `, at ${alt} m altitude` : ''}, ${speed()} m/s.` +
     (sw ? `
 The vehicle will switch to GUIDED (now ${modeName()}).` : ''))) return;
   flyBusy = true;
@@ -972,10 +1029,12 @@ The vehicle will switch to GUIDED (now ${modeName()}).` : ''))) return;
       if (!await waitFor(() => modeName() === 'GUIDED', 3000)) { addMsg('Fly-to aborted: could not switch to GUIDED', 3); return; }
     }
     sendMav(positionTarget(ll.lat, ll.lng, alt));
+    sendSpeed();
+    setTimeout(sendSpeed, 400); // in case the target arrived after the speed
     flyTarget = ll;
     flyMarker.setLatLng(ll).addTo(map);
     flyLine.addTo(map);
-    addMsg(`Going to point: ${Math.round(dist)} m`, 6);
+    addMsg(`Going to point: ${Math.round(dist)} m at ${speed()} m/s`, 6);
   } finally { flyBusy = false; }
 }
 
@@ -1006,11 +1065,226 @@ function updateMap() {
     pMarker.setLatLng([phone.lat, phone.lon]);
     target = target || [phone.lat, phone.lon];
   }
-  if (target && ($('follow').checked || !centered)) {
+  if (target && !mis.edit && ($('follow').checked || !centered)) {
     if (!centered) map.setView(target, 18); else map.panTo(target, { animate: false });
     centered = true;
   }
 }
+
+// ---------------- mission (flight path) ----------------
+// Points on the map become a MAVLink mission: item 0 = home (the flight controller replaces it),
+// then TAKEOFF (copter), DO_CHANGE_SPEED, the waypoints, and RTL or LAND. Upload: MISSION_COUNT,
+// the flight controller asks for each item (MISSION_REQUEST_INT / MISSION_REQUEST), we answer with
+// MISSION_ITEM_INT, it finishes with MISSION_ACK. Start: takeoff in GUIDED like the Takeoff button
+// (no RC needed), then AUTO flies the rest.
+const mis = {
+  edit: false, wps: [], markers: [], line: null, back: null,
+  up: null, uploadedKey: '', current: -1, currentAt: 0, busy: false,
+};
+try { mis.wps = JSON.parse(localStorage.getItem('mission') || '[]').filter(w => isFinite(w.lat) && isFinite(w.lng) && isFinite(w.alt)); } catch (_) {}
+$('misAlt').value = localStorage.getItem('misAlt') || 15;
+$('misEnd').value = localStorage.getItem('misEnd') || 'rtl';
+const misCopter = () => vclass() !== 'rover';
+const ACK_TEXT = { 1: 'error', 2: 'unsupported frame', 3: 'unsupported command', 4: 'no space', 5: 'invalid', 6: 'bad param1', 7: 'bad param2',
+  8: 'bad param3', 9: 'bad param4', 10: 'bad latitude', 11: 'bad longitude', 12: 'bad altitude', 13: 'invalid sequence', 14: 'denied', 15: 'cancelled' };
+
+function missionItems() {
+  const copter = misCopter(), items = [];
+  const it = (cmd, frame, p, lat, lng, z) => items.push({ cmd, frame, p: p || [0, 0, 0, 0], lat: lat || 0, lng: lng || 0, z: z || 0 });
+  it(16, 0, null, V.lat, V.lon, 0);                                   // home
+  if (copter) it(22, 3, null, 0, 0, mis.wps[0].alt);                  // NAV_TAKEOFF to the first point's altitude
+  it(178, 2, [1, speed(), -1, 0]);                                    // DO_CHANGE_SPEED (ground speed, m/s)
+  for (const w of mis.wps) it(16, 3, null, w.lat, w.lng, copter ? w.alt : 0);   // NAV_WAYPOINT
+  const last = mis.wps[mis.wps.length - 1], end = $('misEnd').value;
+  if (end === 'rtl') it(20, 2);                                       // NAV_RETURN_TO_LAUNCH
+  else if (end === 'land' && copter) it(21, 3, null, last.lat, last.lng, 0);   // NAV_LAND
+  return items;
+}
+const firstWpSeq = () => (misCopter() ? 3 : 2);
+const missionKey = items => JSON.stringify(items.slice(1));
+function missionItemInt(seq, m) {
+  const p = new DataView(new ArrayBuffer(37));
+  for (let k = 0; k < 4; k++) p.setFloat32(k * 4, m.p[k], true);
+  p.setInt32(16, Math.round(m.lat * 1e7), true); p.setInt32(20, Math.round(m.lng * 1e7), true); p.setFloat32(24, m.z, true);
+  p.setUint16(28, seq, true); p.setUint16(30, m.cmd, true); p.setUint8(32, V.sys); p.setUint8(33, V.comp);
+  p.setUint8(34, m.frame); p.setUint8(35, 0); p.setUint8(36, 1);
+  return mavFrame(73, new Uint8Array(p.buffer));
+}
+function missionCount(n) {
+  const p = new DataView(new ArrayBuffer(4)); p.setUint16(0, n, true); p.setUint8(2, V.sys); p.setUint8(3, V.comp);
+  return mavFrame(44, new Uint8Array(p.buffer));
+}
+function missionSetCurrent(seq) {
+  const p = new DataView(new ArrayBuffer(4)); p.setUint16(0, seq, true); p.setUint8(2, V.sys); p.setUint8(3, V.comp);
+  return mavFrame(41, new Uint8Array(p.buffer));
+}
+function onMissionRequest(seq, target) {
+  const u = mis.up;
+  if (!u || target !== 255 || seq >= u.items.length) return;
+  u.last = performance.now(); u.asked = Math.max(u.asked, seq + 1);
+  sendMav(missionItemInt(seq, u.items[seq]));
+}
+function onMissionAck(type, target) {
+  const u = mis.up;
+  if (!u || target !== 255) return;
+  if (type === 0 && u.asked < u.items.length) return;   // an early ACK belongs to an older transfer
+  u.result = type === 0 ? 'ok' : (ACK_TEXT[type] || 'code ' + type);
+}
+function onMissionReached(seq) {
+  const i = seq - firstWpSeq();
+  if (i >= 0 && i < mis.wps.length) addMsg(`Mission: reached point ${i + 1} of ${mis.wps.length}`, 6);
+}
+async function uploadMission() {
+  if (V.sys < 0) { addMsg('No flight controller connected', 4); return false; }
+  if (!mis.wps.length) { addMsg('Mission: add points on the map first', 4); return false; }
+  if (V.ap !== 12 && !(V.lat || V.lon)) { addMsg('Mission: waiting for the vehicle position (GPS)', 4); return false; }
+  if (mis.up) return false;
+  const items = missionItems();
+  mis.up = { items, last: 0, asked: 0, result: null };
+  try {
+    for (let tries = 0; tries < 3 && !mis.up.result; tries++) {
+      sendMav(missionCount(items.length)); mis.up.last = performance.now();
+      while (!mis.up.result && performance.now() - mis.up.last < 1500) await sleep(40);
+    }
+    const r = mis.up.result;
+    if (r !== 'ok') { addMsg(`Mission upload failed: ${r || 'no answer from the flight controller'}`, 3); return false; }
+    mis.uploadedKey = missionKey(items);
+    sendMav(missionSetCurrent(1));
+    addMsg(`Mission uploaded: ${mis.wps.length} points`, 6);
+    return true;
+  } finally { mis.up = null; }
+}
+function saveMission() {
+  localStorage.setItem('mission', JSON.stringify(mis.wps));
+  drawMission(); buildMissionList();
+}
+function addWaypoint(ll) {
+  if ((V.lat || V.lon) && map.distance([V.lat, V.lon], ll) > 2000) { addMsg('Mission: points must be within 2 km of the vehicle', 4); return; }
+  if (mis.wps.length >= 99) return;
+  const alt = Math.min(120, Math.max(2, Math.round(+$('misAlt').value) || 15));
+  mis.wps.push({ lat: ll.lat, lng: ll.lng, alt });
+  saveMission();
+}
+function missionStart() { if (!window.L) return null; return V.lat || V.lon ? L.latLng(V.lat, V.lon) : (mis.wps[0] ? L.latLng(mis.wps[0]) : null); }
+function missionDistance() {
+  if (!map || !mis.wps.length) return 0;
+  const pts = [missionStart(), ...mis.wps.map(w => L.latLng(w))];
+  if ($('misEnd').value === 'rtl') pts.push(pts[0]);
+  let d = 0;
+  for (let i = 1; i < pts.length; i++) d += map.distance(pts[i - 1], pts[i]);
+  return d;
+}
+function drawMission() {
+  if (!map) return;
+  if (!mis.line) {
+    mis.line = L.polyline([], { color: '#2979ff', weight: 3 }).addTo(map);
+    mis.back = L.polyline([], { color: '#2979ff', weight: 2, dashArray: '6 6' }).addTo(map);
+  }
+  mis.markers.forEach(m => m.remove());
+  mis.markers = mis.wps.map((w, i) => {
+    const m = L.marker([w.lat, w.lng], { draggable: true, title: `Point ${i + 1}: ${w.alt} m (right-click to delete)`,
+      icon: L.divIcon({ className: 'wp-icon', iconSize: [24, 24], iconAnchor: [12, 12], html: String(i + 1) }) }).addTo(map);
+    m.on('dragend', () => { const ll = m.getLatLng(); w.lat = ll.lat; w.lng = ll.lng; saveMission(); });
+    m.on('contextmenu', () => { mis.wps.splice(i, 1); saveMission(); });
+    return m;
+  });
+  const start = missionStart();
+  const pts = mis.wps.map(w => [w.lat, w.lng]);
+  mis.line.setLatLngs(start && pts.length ? [start, ...pts] : pts);
+  mis.back.setLatLngs($('misEnd').value === 'rtl' && start && pts.length ? [pts[pts.length - 1], start] : []);
+}
+function buildMissionList() {
+  const list = $('misList');
+  if (!mis.wps.length) { list.innerHTML = mis.edit ? '<span class="dim">Click the map to add points. Drag a point to move it, right-click to delete it.</span>' : ''; return; }
+  let prev = missionStart();
+  list.innerHTML = mis.wps.map((w, i) => {
+    const d = prev && map ? Math.round(map.distance(prev, [w.lat, w.lng])) : 0;
+    prev = window.L ? L.latLng(w) : null;
+    return `<div class="wp" data-i="${i}"><b>${i + 1}</b><span>${d} m${i ? ' from point ' + i : ' from the start'}</span>` +
+      (misCopter() ? `<input type="number" class="numIn" min="2" max="120" step="1" value="${w.alt}" data-alt="${i}"> m` : '') +
+      `<button data-del="${i}" title="Delete">✕</button></div>`;
+  }).join('');
+}
+$('misList').addEventListener('change', e => {
+  const i = e.target.dataset.alt;
+  if (i === undefined) return;
+  const v = Math.round(+e.target.value);
+  mis.wps[i].alt = v >= 2 && v <= 120 ? v : mis.wps[i].alt;
+  saveMission();
+});
+$('misList').addEventListener('click', e => {
+  const i = e.target.dataset.del;
+  if (i !== undefined) { mis.wps.splice(+i, 1); saveMission(); }
+});
+$('misEdit').onclick = () => {
+  mis.edit = !mis.edit;
+  document.body.classList.toggle('misEdit', mis.edit);
+  $('misEdit').classList.toggle('on', mis.edit);
+  $('misEdit').textContent = mis.edit ? '✔ Done editing' : '✏️ Edit path';
+  if (map) setTimeout(() => map.invalidateSize(), 50);
+  buildMissionList();
+};
+$('misAlt').onchange = e => localStorage.setItem('misAlt', e.target.value);
+$('misEnd').onchange = e => { localStorage.setItem('misEnd', e.target.value); drawMission(); };
+$('misClear').onclick = () => { if (mis.wps.length && confirm('Delete all mission points?')) { mis.wps = []; saveMission(); } };
+$('misUpload').onclick = () => uploadMission();
+$('misStart').onclick = async () => {
+  if (mis.busy) return;
+  const fcAlive = V.hb && performance.now() - V.hb < 3000;
+  if (!fcAlive) { addMsg('No flight controller connected', 4); return; }
+  if (!mis.wps.length) { addMsg('Mission: add points on the map first', 4); return; }
+  if (V.fix < 3) { addMsg('Mission needs a 3D GPS fix', 4); return; }
+  const auto = findMode('AUTO', 'MISSION');
+  if (!auto) { addMsg('This vehicle has no AUTO mode', 4); return; }
+  const copter = misCopter(), flying = V.armed && (!copter || V.alt > 1.5);
+  const d = missionDistance(), t = d / speed() + (copter ? mis.wps[0].alt / 2.5 : 0);
+  const endText = { rtl: 'return home and land', land: 'land at the last point', hover: 'hover at the last point' }[$('misEnd').value];
+  if (!confirm(`Start the mission?\n${mis.wps.length} points, ${Math.round(d)} m, about ${Math.ceil(t / 60)} min at ${speed()} m/s.\n` +
+    (flying ? '' : copter ? `The drone will take off to ${mis.wps[0].alt} m first. ` : 'The vehicle will arm first. ') +
+    `At the end it will ${endText}.\nMake sure the area is clear.`)) return;
+  mis.busy = true;
+  try {
+    if (missionKey(missionItems()) !== mis.uploadedKey && !(await uploadMission())) return;
+    if (!flying) {
+      if (copter) {
+        const alt = mis.wps[0].alt;
+        await takeoff(alt);
+        if (!await waitFor(() => V.armed && V.alt >= alt * 0.8, 60000)) { addMsg('Mission aborted: takeoff did not reach altitude', 3); return; }
+      } else {
+        command(400, 1);
+        if (!await waitFor(() => V.armed, 5000)) { addMsg('Mission aborted: arming failed (see the PreArm messages)', 3); return; }
+      }
+    }
+    sendMav(missionSetCurrent(1));
+    setMode(auto);
+    if (!await waitFor(() => modeName() === auto.name, 3000)) { addMsg('Mission: could not switch to ' + auto.name, 3); return; }
+    addMsg('Mission started', 6);
+  } finally { mis.busy = false; }
+};
+function refreshMission() {
+  const fcAlive = V.hb && performance.now() - V.hb < 3000;
+  $('misUpload').disabled = !fcAlive || !mis.wps.length || !!mis.up;
+  $('misStart').disabled = !fcAlive || !mis.wps.length || mis.busy;
+  $('misClear').disabled = !mis.wps.length;
+  const running = ['AUTO', 'MISSION'].includes(modeName()) && V.armed;
+  const cur = running && performance.now() - mis.currentAt < 3000 ? mis.current - firstWpSeq() : -1;
+  if (cur !== mis.shownCur) {
+    mis.shownCur = cur;
+    mis.markers.forEach((m, i) => { const e = m.getElement(); if (e) e.classList.toggle('cur', i === cur); });
+    document.querySelectorAll('#misList .wp').forEach(e => e.classList.toggle('cur', +e.dataset.i === cur));
+  }
+  if (!mis.wps.length) { $('misInfo').innerHTML = mis.edit ? '' : '<span class="dim">Plan a path: ✏️ Edit path, then click the map.</span>'; return; }
+  const d = missionDistance(), t = d / speed() + (misCopter() ? mis.wps[0].alt / 2.5 : 0);
+  let state;
+  if (mis.up) state = '<span class="warn">Uploading…</span>';
+  else if (running) state = cur >= 0 && cur < mis.wps.length ? `<span class="ok">Flying to point ${cur + 1} of ${mis.wps.length}</span>`
+    : '<span class="ok">Mission running</span>';
+  else if (!mis.uploadedKey) state = '<span class="dim">Not uploaded yet (Start uploads it)</span>';
+  else if (V.hb && missionKey(missionItems()) !== mis.uploadedKey) state = '<span class="warn">Changed since the upload</span>';
+  else state = '<span class="ok">✓ Uploaded</span>';
+  $('misInfo').innerHTML = `${mis.wps.length} points · ${Math.round(d)} m · about ${Math.ceil(t / 60)} min at ${speed()} m/s · ${state}`;
+}
+drawMission(); buildMissionList();
 
 // ---------------- UI refresh ----------------
 const fmt = (x, n = 1) => Number(x).toFixed(n);
@@ -1037,7 +1311,8 @@ function refresh() {
       `Address: ${info.remote}<br>` +
       `Link key: ${info.auth ? '<span class="ok">on</span>' : '<span class="warn">off</span> (start gcs.py with --key)'}<br>` +
       (info.qgc ? `QGroundControl: ${info.qgcSeen ? '<span class="ok">connected</span>' : 'not running'} (${info.qgc})<br>` : '') +
-      `App version: ${phone.appVersion ? '1.' + phone.appVersion : 'old (no number)'}`;
+      `App version: ${phone.appVersion ? '1.' + phone.appVersion : 'old (no number)'}` +
+      (info && info.log ? `<br>Log: ${info.log}` : '');
   } else { chip('cPhone', ''); chip('cVid', ''); }
 
   $('nAlt').textContent = fcAlive ? fmt(V.alt) + ' m' : '–';
@@ -1100,6 +1375,7 @@ function refresh() {
   refreshVideoControls();
   refreshAi();
   refreshPland();
+  refreshMission();
   drawAdi();
   updateMap();
 }
