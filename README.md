@@ -43,6 +43,21 @@ Chrome opens `http://localhost:8080` with video, map, artificial horizon, teleme
 - The page must be opened through `localhost`, because video decoding (WebCodecs) does not work from an IP address. Chrome is recommended.
 - If macOS asks whether Python may accept incoming connections, allow it.
 
+### On a home server (Proxmox)
+
+`deploy/proxmox.sh` installs the ground station in a small Debian container, where it runs all the time; run it again to update it (not in flight: it restarts the service).
+
+```bash
+PVE=root@<proxmox ip> IP=<free ip>/24 GW=<router ip> deploy/proxmox.sh
+```
+
+- Page: `https://<ip>`, with a password. The certificate is self-signed, so Chrome warns once (Advanced > Proceed); HTTPS is needed because Chrome decodes video only on a secure page.
+- Phone: enter `<ip>`, port 5600.
+- The password and the link key are in `/etc/robolink/env` inside the container; after changing them run `systemctl restart robolink`.
+- Logs are in `/var/lib/robolink/logs`, a new one each time the phone connects (it ends after 10 minutes without the phone).
+- MAVLink is not forwarded to QGroundControl from the server.
+- From elsewhere, use a VPN such as Tailscale with a subnet router at home, on both the phone and the computer: the same addresses then work everywhere. Don't forward the ports on the router.
+
 ### Log of every run
 
 Each start of `gcs.py` makes a new folder `ground-station/logs/<date>_<time>/` (its path is printed at startup and shown under Robot phone) with:

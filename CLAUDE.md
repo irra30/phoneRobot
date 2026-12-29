@@ -30,7 +30,7 @@ python3 gcs.py --key "passphrase"              # link key, must match the phone 
 
 Each run writes `ground-station/logs/<date>_<time>/` (gitignored): `events.log`, `flight.tlog` (both MAVLink directions, split into whole packets), `status.csv` — see `sessionlog.py`; the page sends its own messages to it as WebSocket text `{"log": ...}`. `--no-log` / `--log-dir`. `gcs.py` also forwards MAVLink to QGroundControl on UDP `127.0.0.1:14550` (`--qgc`, `--no-qgc`); a test instance should use another port so it doesn't feed the user's QGroundControl.
 
-The page must be opened via `localhost`: WebCodecs (video decoding) needs a secure context. Chrome is the target browser.
+The page must be opened via `localhost` or HTTPS: WebCodecs (video decoding) needs a secure context. `gcs.py --server` (needs `--password`, `--tls-cert`, `--tls-key`) is the unattended mode: login cookie, HTTPS, one log per phone connection instead of per run; `deploy/proxmox.sh` installs/updates it in a Proxmox container. Chrome is the target browser.
 
 Checks (both run in CI before the APK build):
 
